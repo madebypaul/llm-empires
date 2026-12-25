@@ -95,6 +95,20 @@ export function heightAt(l: Land, x: number, y: number): number {
 /** Where feet stand: on the ground, or at the surface where it is under water. */
 export const footing = (l: Land, x: number, y: number) => Math.max(0.01, heightAt(l, x, y));
 
+/** The first tile standing in the way of a look from `eye` to `spot`, at its centre, or null when the way is clear. */
+export function firstMet(eye: { x: number; y: number; z: number }, spot: { x: number; y: number; z: number }, floor: (x: number, y: number) => number, high: (tile: number) => number): [number, number] | null {
+  const dx = spot.x - eye.x, dy = spot.y - eye.y, dz = spot.z - eye.z, n = Math.ceil(Math.hypot(dx, dy, dz) / 0.15);
+  // Nothing stands taller than this, so the empty air above it need not be searched.
+  const from = Math.max(0, Math.floor(n * (1 - 12 / Math.max(12, -dy))));
+  for (let i = from; i <= n; i++) {
+    const x = eye.x + (dx * i) / n, z = eye.z + (dz * i) / n;
+    if (x < 0 || z < 0 || x >= SIZE || z >= SIZE) continue;
+    const h = high(Math.floor(z) * SIZE + Math.floor(x));
+    if (h > 0 && eye.y + (dy * i) / n <= floor(x, z) + h) return [Math.floor(x) + 0.5, Math.floor(z) + 0.5];
+  }
+  return null;
+}
+
 export function shapeLand(w: World): Land { const g = shaping(w); for (;;) { const s = g.next(); if (s.done) return s.value; } }
 
 /** Works in short slices so a page can keep drawing while the land takes shape. */

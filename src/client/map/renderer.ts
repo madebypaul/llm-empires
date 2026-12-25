@@ -6,7 +6,7 @@ import { Flora } from "./flora.ts";
 import { noiseTexture, shared } from "./glsl.ts";
 import { Ground } from "./ground.ts";
 import { Finish, Heavens, Weather } from "./heavens.ts";
-import { footing, landKey, relief, shaping, type Land } from "./land.ts";
+import { firstMet, footing, landKey, relief, shaping, type Land } from "./land.ts";
 import { Overlay } from "./overlay.ts";
 import { TINCTURES } from "./palette.ts";
 
@@ -95,6 +95,9 @@ export class Renderer {
     this.sized = "";
   }
 
+  /** How tall a kind of building stands, in tiles. */
+  tall(type: string) { return this.over.tall(type); }
+
   /** Zoom at which the whole world just fits. */
   fit() { return Math.min(this.width * 0.92, this.height * 1.12) / SIZE; }
 
@@ -113,6 +116,15 @@ export class Renderer {
     const o = r.ray.origin, v = r.ray.direction, down = Math.min(-0.03, v.y); let h = y, X = 0, Z = 0;
     for (let i = 0; i < 6; i++) { const t = Math.min(d * 5, (h - o.y) / down); X = o.x + v.x * t; Z = o.z + v.z * t; if (this.land) h += (footing(this.land, X, Z) - h) * 0.7; }
     return [X, Z];
+  }
+  /**
+   * What the eye meets first on its way to this spot of ground: the crown of a tree or a castle wall
+   * stands in front of the land behind it. `high` gives how tall a tile stands, 0 for open ground.
+   */
+  touch(cam: Camera, x: number, y: number, high: (tile: number) => number): [number, number] {
+    if (!this.stage || !this.land) return [x, y];
+    this.pose(cam);
+    return firstMet(this.stage.cam.position, { x, y: footing(this.land, x, y), z: y }, (a, b) => footing(this.land!, a, b), high) ?? [x, y];
   }
   toScreen(cam: Camera, x: number, y: number): [number, number] {
     if (!this.stage) return [(x - cam.x) * cam.z + this.width / 2, (y - cam.y) * cam.z + this.height / 2];
