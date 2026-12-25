@@ -1,9 +1,5 @@
-import "@fontsource-variable/grenze-gotisch";
-import "@fontsource/alegreya-sans/latin-400.css";
-import "@fontsource/alegreya-sans/latin-400-italic.css";
-import "@fontsource/alegreya-sans/latin-500.css";
-import "@fontsource/alegreya-sans/latin-700.css";
-import "@fontsource/alegreya-sans/latin-800.css";
+import "@fontsource/forum/latin-400.css";
+import "@fontsource-variable/figtree/wght.css";
 import "./styles.css";
 import { createRoot } from "react-dom/client";
 import { App } from "./App.tsx";
@@ -11,7 +7,7 @@ import { PREVIEW, resumeLocal, saveLocal } from "./arena.ts";
 import { setSampler, type Sampler, type Saved } from "./feeds.ts";
 
 // The map draws names in the display face, so have it ready before the first frame.
-const boot = () => void document.fonts.load("600 20px 'Grenze Gotisch Variable'").finally(() => createRoot(document.getElementById("root")!).render(<App />));
+const boot = () => void Promise.all([document.fonts.load("400 20px Forum"), document.fonts.load("500 15px 'Figtree Variable'")]).finally(() => createRoot(document.getElementById("root")!).render(<App />));
 
 type Kept = { match?: Saved | null };
 /** What a page hosted on claude.ai may offer. Every part of it can be missing. */

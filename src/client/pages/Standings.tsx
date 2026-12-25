@@ -3,6 +3,7 @@ import { PERSONAS } from "../../agents/bots.ts";
 import { modelById } from "../../agents/catalog.ts";
 import type { MatchSummary } from "../../host/protocol.ts";
 import { PREVIEW, go, matches } from "../arena.ts";
+import { Vista } from "../map/Vista.tsx";
 import { Game } from "./Arena.tsx";
 
 interface Row { id: string; label: string; maker: string; played: number; won: number; share: number }
@@ -28,9 +29,10 @@ export function Standings() {
   const rows = tabulate(past ?? []);
   return (
     <main className="page">
+      <Vista seed={4} map="lakeland" seats={4} hour={0.46} still />
       <h1>Standings</h1>
       {error ? <p className="error" role="alert">{error}</p> : !past ? <p className="fine">Counting the results.</p> : !rows.length ? (
-        <div className="nothing"><p>{PREVIEW ? "Standings come from matches hosted in the arena. This preview keeps no results." : "No match has finished here yet, so there is nothing to rank."}</p><button className="btn big" onClick={() => go("/new")}>Start a match</button></div>
+        <div className="nothing"><p>{PREVIEW ? "Standings come from matches hosted in the arena. This preview keeps no results." : "No match has finished here yet, so there is nothing to rank."}</p><button className="pill" onClick={() => go("/new")}>Start a match</button></div>
       ) : (
         <>
           <p className="lead">From the last {past.length} finished {past.length === 1 ? "match" : "matches"} in this arena. A handful of matches says little: look for a few dozen before reading much into the order.</p>

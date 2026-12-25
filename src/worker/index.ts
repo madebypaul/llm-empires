@@ -1,16 +1,14 @@
 import { MODELS, hasKeyFor } from "./models.ts";
-import { PERSONAS } from "../agents/bots.ts";
 import { modelById } from "../agents/catalog.ts";
-import type { AskBody, MatchConfig, SeatConfig } from "../host/protocol.ts";
-import type { MapKind } from "../engine/types.ts";
+import type { AskBody } from "../host/protocol.ts";
 import type { Env } from "./env.ts";
+import { build, type CreateBody } from "./setup.ts";
 
 export { MatchRoom } from "./room.ts";
 export { Lobby } from "./lobby.ts";
 
 const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
 const fail = (status: number, error: string) => json({ error }, status);
-const MAPS: MapKind[] = ["riverlands", "lakeland", "highlands"];
 const ID = /^[a-z0-9]{10}$/;
 
 export default {
@@ -56,6 +54,11 @@ export default {
         const m = await room.record();
         return m ? json(m) : fail(404, "No such match.");
       }
+      if (path[3] === "snapshot" && req.method === "GET") {
+        const whole = (k: string) => Math.max(0, Math.floor(Number(url.searchParams.get(k)) || 0));
+        const s = await room.past(whole("tick"), whole("known"));
+        return s ? json(s) : fail(404, "No snapshot that early. Start from the opening.");
+      }
       if (path[3] === "ask" && req.method === "POST") {
         if (!sameSite(req, url)) return fail(403, "Questions can only be asked from this site.");
         const body = (await req.json().catch(() => null)) as AskBody | null;
@@ -85,35 +88,4 @@ async function sameSecret(given: string, want?: string) {
   let diff = 0;
   for (let i = 0; i < x.length; i++) diff |= x[i] ^ y[i];
   return diff === 0;
-}
-
-interface CreateBody { seats?: unknown; map?: unknown; seed?: unknown; minutes?: unknown; passcode?: unknown }
-
-function build(b: CreateBody): MatchConfig | null {
-  if (!Array.isArray(b.seats) || b.seats.length < 2 || b.seats.length > 4) return null;
-  const seats: SeatConfig[] = [];
-  const names: string[] = [];
-  for (const s of b.seats as Record<string, unknown>[]) {
-    let base: string;
-    if (s?.kind === "bot" && typeof s.persona === "string" && Object.hasOwn(PERSONAS, s.persona)) {
-      const persona = s.persona as keyof typeof PERSONAS;
-      seats.push({ kind: "bot", persona });
-      base = PERSONAS[persona].name;
-    } else if (s?.kind === "model" && typeof s.model === "string" && modelById(s.model)) {
-      const effort = s.effort === "medium" || s.effort === "high" ? s.effort : "low";
-      seats.push({ kind: "model", model: s.model, effort });
-      base = modelById(s.model)!.label;
-    } else if (s?.kind === "human") {
-      seats.push({ kind: "human" });
-      base = (typeof s.name === "string" && s.name.replace(/[^\p{L}\p{N} _.'-]/gu, "").trim().slice(0, 20)) || "Challenger";
-    } else return null;
-    let name = base;
-    for (let n = 2; names.includes(name); n++) name = `${base} ${["", "", "II", "III", "IV"][n]}`;
-    names.push(name);
-  }
-  const minutes = Math.max(4, Math.min(25, Number(b.minutes) || 12));
-  const seed = Number.isFinite(Number(b.seed)) && b.seed !== "" && b.seed !== undefined ? Math.abs(Math.floor(Number(b.seed))) % 1_000_000 : crypto.getRandomValues(new Uint32Array(1))[0] % 1_000_000;
-  const map = MAPS.includes(b.map as MapKind) ? (b.map as MapKind) : MAPS[seed % 3];
-  const id = [...crypto.getRandomValues(new Uint8Array(10))].map((v) => "abcdefghijkmnpqrstuvwxyz23456789"[v % 32]).join("");
-  return { id, createdAt: Date.now(), setup: { seed, map, timeLimit: minutes * 60, seats: names.map((name) => ({ name })) }, seats };
 }

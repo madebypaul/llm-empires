@@ -9,7 +9,7 @@ export interface ModelEntry {
   via: "anthropic" | "openrouter" | "page";
   inPrice: number;
   outPrice: number;
-  /** Shortest time between two decisions, when it differs from MIN_GAP_MS. */
+  /** Usual time between two decisions, when it differs from GAP_MS. */
   gapMs?: number;
 }
 
@@ -32,17 +32,20 @@ export const MODELS: ModelEntry[] = [
 /**
  * Claude, called by the page itself through the viewer's own account, where the page is hosted
  * somewhere that offers it. The host picks the exact model, so the seat claims no version. It
- * thinks less often than a server seat to go easy on the viewer's usage.
+ * thinks half as often as a server seat to go easy on the viewer's usage.
  */
-export const PAGE_CLAUDE: ModelEntry = { id: "claude", label: "Claude", maker: "Anthropic", via: "page", inPrice: 0, outPrice: 0, gapMs: 12_000 };
+export const PAGE_CLAUDE: ModelEntry = { id: "claude", label: "Claude", maker: "Anthropic", via: "page", inPrice: 0, outPrice: 0, gapMs: 30_000 };
 
 export const modelById = (id: string) => [...MODELS, PAGE_CLAUDE].find((m) => m.id === id);
 
 export type Effort = "low" | "medium" | "high";
 
-/** Hard ceilings per seat, so a match can never run up an open-ended bill. */
-export const MAX_DECISIONS = 110;
-export const MIN_GAP_MS = 4000;
+/** Usual time from one report to the next. */
+export const GAP_MS = 15_000;
+/** The same when something needs an answer: an attack, counsel, a letter, an offer, a plan that fired. */
+export const ALERT_GAP_MS = 5000;
+/** Hard ceiling on decisions per seat, so a match can never run up an open-ended bill. */
+export const maxDecisions = (minutes: number, entry?: Pick<ModelEntry, "gapMs">) => Math.ceil((minutes * 60_000) / (entry?.gapMs ?? GAP_MS));
 export const DECISION_TIMEOUT_MS = 90_000;
 
 /** A reason a seat could not answer, in words fit for spectators. `final` means asking again is no use. */

@@ -1,27 +1,41 @@
 import { generateMap, placeName } from "./map.ts";
-import { findPath, isLand, spread, tileCost, type Domain } from "./path.ts";
+import { exchange, lapse, makeOffer, answerOffer, breakPact, sayTo, sendTribute, setPath, takeCounsel, giveReply } from "./diplomacy.ts";
+import { findPath, groundChanged, isLand, spread, tileCost, type Domain } from "./path.ts";
 import {
-  BUILDINGS, CARRY, CHAIN_COST, CHARGE_MULT, CHARGE_RUN, GALLEY_CAPACITY, GATHER, MAX_CHAINS_PER_ORDER, MAX_PLANS,
-  MAX_POP, RES, SIZE, START_RES, TECHS, TPS, UNITS, glanceChance, isBoat, isMilitary, isSoldier, stock, ticks, worth,
+  BUILDINGS, CAMP_SLOW, CARRY, CHAIN_COST, CHARGE_MULT, CHARGE_RUN, DAY_TICKS, GALLEY_CAPACITY, GATHER, HUBS, LOOT, MAX_CHAINS_PER_ORDER, MAX_PLANS,
+  MAX_POP, RES, SIZE, START_RES, START_VILLAGERS, STORES, TECHS, TPS, UNITS, VITALS, daylight, drownChance, fightRate, glanceChance, harvest,
+  isBoat, isMilitary, isSoldier, sightAt, stock, ticks, workRate, worth,
 } from "./rules.ts";
+import { homeward, runErrand, startErrand } from "./stealth.ts";
 import {
   N, T, type BasicCommand, type Battle, type Building, type BuildingType, type Command, type Condition,
   type DecisionRecord, type EventType, type Fx, type GameEvent, type MatchSetup, type Order, type Player, type Res,
   type Stock, type Tech, type Trap, type Unit, type UnitType, type World,
 } from "./types.ts";
+import { mood, tend } from "./vitals.ts";
 
-const RES_NODE: Record<Res, number> = { food: N.berries, wood: N.wood, stone: N.stone, iron: N.iron };
-const VISION_EVERY = 3;
+const RES_NODE: Record<Res, number> = { food: N.berries, wood: N.wood, stone: N.stone, iron: N.iron, gold: N.gold };
+/** Each player's sight is refreshed every fourth tick, one player per tick. */
+const VISION_EVERY = 4;
 const HIDE_AFTER = 4;
-const LOUD_FOR = ticks(3);
+const LOUD_FOR = ticks(6);
 const AGGRO = 6.5;
+/** A fight is over when nobody has struck for this long. */
+const LULL = ticks(12);
+const CELL = 4;
+const GRID = Math.ceil(SIZE / CELL);
 
-const dist = (ax: number, ay: number, bx: number, by: number) =>
+export const dist = (ax: number, ay: number, bx: number, by: number) =>
   Math.sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by));
-const tileOf = (x: number, y: number) => Math.floor(y) * SIZE + Math.floor(x);
-const tx = (i: number) => (i % SIZE) + 0.5;
-const ty = (i: number) => Math.floor(i / SIZE) + 0.5;
-const clampTile = (v: number) => Math.max(0, Math.min(SIZE - 1, Math.floor(Number.isFinite(v) ? v : 0)));
+export const tileOf = (x: number, y: number) => Math.floor(y) * SIZE + Math.floor(x);
+export const tx = (i: number) => (i % SIZE) + 0.5;
+export const ty = (i: number) => Math.floor(i / SIZE) + 0.5;
+export const clampTile = (v: number) => Math.max(0, Math.min(SIZE - 1, Math.floor(Number.isFinite(v) ? v : 0)));
+
+const ROUTINE = new Set<EventType>([
+  "built", "founded", "research", "launched", "muster", "ambush_set", "chains_laid", "plan_fired", "glance", "charge", "razed", "raid",
+  "looted", "tribute", "trade", "path", "meanwhile", "crossing", "drowned", "spied",
+]);
 
 /** Distance from a point to the edge of a building's footprint. */
 export const rectDist = (b: { x: number; y: number; w: number; h: number }, x: number, y: number) => {
@@ -40,7 +54,7 @@ function circle(r: number) {
   return CIRCLES[r];
 }
 
-export const domainOf = (t: UnitType): Domain =>
+export const domainOf = (t: UnitType): "foot" | "horse" | "boat" =>
   UNITS[t].kind === "boat" ? "boat" : UNITS[t].kind === "cavalry" ? "horse" : "foot";
 
 export function createWorld(setup: MatchSetup): World {
@@ -51,26 +65,31 @@ export function createWorld(setup: MatchSetup): World {
     terrain: map.terrain, node: map.node, amount: map.amount,
     road: new Uint8Array(SIZE * SIZE), block: new Uint8Array(SIZE * SIZE),
     places: map.places, battleNames: {}, players: [], units: [], buildings: [], traps: [], battles: [], groups: {},
+    pacts: [], offers: [], breaches: [], crossings: [],
     vis: [], fx: [], events: [], over: null,
   };
   const sim = new Sim(w);
   setup.seats.forEach((seat, id) => {
-    const n = setup.seats.length;
+    const never = () => new Array<number>(setup.seats.length).fill(-9999);
     w.players.push({
       id, name: seat.name, alive: true, res: { ...START_RES }, techs: [], plans: [], known: [],
-      spotted: new Array(n).fill(-9999), spotEvent: new Array(n).fill(0), techEvent: {}, raidedAt: -9999, savedAt: -9999,
-      gathered: stock(), kills: 0, losses: 0, razed: 0, plunder: 0, mustered: 0, hurt: -9999, history: [],
+      spotted: never(), spotEvent: never().fill(0), techEvent: {}, raidedAt: -9999, savedAt: -9999,
+      gathered: stock(), kills: 0, losses: 0, razed: 0, plunder: 0, mustered: 0, hurt: -9999, hurtBy: never(), wronged: never(), broken: 0,
+      path: null, intent: "", intel: [], counsel: [], hungry: 0, hungerEvent: 0, homeless: 0, ruin: { by: -1, event: 0 }, met: never(),
+      vitals: { ...VITALS.start, wealth: 0, power: 0 }, moods: [], drift: { health: 0, happiness: 0 },
+      track: { renown: [], health: [], happiness: [], wealth: [], power: [], people: [] },
     });
     w.vis.push(new Uint8Array(SIZE * SIZE));
     const { x, y } = w.starts[id];
-    const keep = sim.addBuilding("keep", id, x - 1, y - 1, 0);
-    keep.done = keep.need;
-    keep.hp = BUILDINGS.keep.hp;
-    const spots = spread(w, x, y, 6, "foot");
-    for (let i = 0; i < 5; i++) sim.addUnit("villager", id, tx(spots[i]), ty(spots[i]), 0);
-    sim.addUnit("scout", id, tx(spots[5]), ty(spots[5]), 0);
+    const camp = sim.addBuilding("camp", id, x - 1, y - 1, 0);
+    camp.done = camp.need;
+    camp.hp = BUILDINGS.camp.hp;
+    const spots = spread(w, x, y, START_VILLAGERS + 1, "foot");
+    for (let i = 0; i < START_VILLAGERS; i++) sim.addUnit("villager", id, tx(spots[i]), ty(spots[i]), 0);
+    sim.addUnit("scout", id, tx(spots[START_VILLAGERS]), ty(spots[START_VILLAGERS]), 0);
   });
   sim.see();
+  tend(sim, true);
   sim.emit("begin", -1, SIZE / 2, SIZE / 2, 2, {});
   return w;
 }
@@ -88,7 +107,8 @@ export function hashWorld(w: World): number {
   add(w.tick); add(w.rng); add(w.events.length); add(w.nextId);
   for (const u of w.units) { add(u.id); add(u.x * 1000); add(u.y * 1000); add(u.hp * 100); }
   for (const b of w.buildings) { add(b.id); add(b.hp * 100); add(b.done); }
-  for (const p of w.players) for (const r of RES) add(p.res[r]);
+  for (const p of w.players) { for (const r of RES) add(p.res[r] * 100); add(p.vitals.health * 100); add(p.vitals.happiness * 100); }
+  add(w.pacts.length); add(w.offers.length);
   return h >>> 0;
 }
 
@@ -96,32 +116,71 @@ export function hashWorld(w: World): number {
 export class Sim {
   w: World;
   private units = new Map<number, Unit>();
-  private cells: Unit[][] = [];
+  private houses = new Map<number, Building>();
+  private cells: Unit[][] = Array.from({ length: GRID * GRID }, () => []);
+  /** Tiles by the resource they held at the start, in map order. Spent ones are skipped. */
+  private veins: number[][] = [];
+  /** 1 where two players have agreed not to fight, 2 where they are allies. */
+  private treaty = new Uint8Array(16);
 
   constructor(w: World) {
     this.w = w;
+    for (let i = 0; i < w.node.length; i++) if (w.node[i]) (this.veins[w.node[i]] ??= []).push(i);
     this.index();
+    this.treaties();
   }
 
   // ---------------------------------------------------------------- helpers
 
   private index() {
     this.units.clear();
-    this.cells = Array.from({ length: 256 }, () => []);
+    for (const c of this.cells) if (c.length) c.length = 0;
     for (const u of this.w.units) {
       this.units.set(u.id, u);
       if (!u.aboard) this.cells[this.cell(u.x, u.y)].push(u);
     }
+    this.houses.clear();
+    for (const b of this.w.buildings) this.houses.set(b.id, b);
   }
 
   private cell(x: number, y: number) {
-    return Math.min(15, Math.max(0, Math.floor(y / 4))) * 16 + Math.min(15, Math.max(0, Math.floor(x / 4)));
+    return Math.min(GRID - 1, Math.max(0, Math.floor(y / CELL))) * GRID + Math.min(GRID - 1, Math.max(0, Math.floor(x / CELL)));
   }
 
   unit(id: number) { return this.units.get(id); }
-  building(id: number) { return this.w.buildings.find((b) => b.id === id); }
+  building(id: number) { return this.houses.get(id); }
 
-  private rand() {
+  /** Every tile that may still hold a resource, in map order. */
+  vein(code: number): number[] { return this.veins[code] ?? []; }
+
+  /** Rebuild the table of who may not touch whom. Call after any change to the pacts. */
+  treaties() {
+    this.treaty.fill(0);
+    for (const t of this.w.pacts) this.treaty[t.a * 4 + t.b] = this.treaty[t.b * 4 + t.a] = t.kind === "alliance" ? 2 : 1;
+  }
+  atPeace(a: number, b: number) { return a === b || this.treaty[a * 4 + b] > 0; }
+  allied(a: number, b: number) { return a === b || this.treaty[a * 4 + b] === 2; }
+  pact(a: number, b: number) { return this.w.pacts.find((t) => (t.a === a && t.b === b) || (t.a === b && t.b === a)); }
+
+  /** May player `p` strike this unit? A pact protects everyone but a thief at work on you. */
+  hostile(p: number, u: Unit) {
+    if (u.owner === p) return false;
+    if (!this.atPeace(p, u.owner)) return true;
+    if (u.type !== "thief") return false;
+    const o = u.order;
+    return u.loot?.from === p || ((o.k === "steal" || o.k === "spy" || o.k === "sabotage") && o.to === p);
+  }
+
+  /** A rival by name, as a player would write it. */
+  rival(p: number, name: unknown): Player | undefined {
+    const s = String(name ?? "").trim().toLowerCase();
+    if (!s) return undefined;
+    const all = this.w.players.filter((q) => q.id !== p);
+    const loose = all.filter((q) => q.name.toLowerCase().includes(s));
+    return all.find((q) => q.name.toLowerCase() === s) ?? (loose.length === 1 ? loose[0] : undefined);
+  }
+
+  rand() {
     this.w.rng = (this.w.rng + 0x6d2b79f5) >>> 0;
     let t = this.w.rng;
     t = Math.imul(t ^ (t >>> 15), t | 1);
@@ -129,12 +188,12 @@ export class Sim {
     return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
   }
 
-  private near(x: number, y: number, r: number, fn: (u: Unit, d: number) => void) {
-    const x0 = Math.max(0, Math.floor((x - r) / 4)), x1 = Math.min(15, Math.floor((x + r) / 4));
-    const y0 = Math.max(0, Math.floor((y - r) / 4)), y1 = Math.min(15, Math.floor((y + r) / 4));
+  near(x: number, y: number, r: number, fn: (u: Unit, d: number) => void) {
+    const x0 = Math.max(0, Math.floor((x - r) / CELL)), x1 = Math.min(GRID - 1, Math.floor((x + r) / CELL));
+    const y0 = Math.max(0, Math.floor((y - r) / CELL)), y1 = Math.min(GRID - 1, Math.floor((y + r) / CELL));
     for (let cy = y0; cy <= y1; cy++) {
       for (let cx = x0; cx <= x1; cx++) {
-        for (const u of this.cells[cy * 16 + cx]) {
+        for (const u of this.cells[cy * GRID + cx]) {
           if (u.hp <= 0 || u.aboard) continue;
           const d = dist(x, y, u.x, u.y);
           if (d <= r) fn(u, d);
@@ -155,6 +214,12 @@ export class Sim {
   emit(type: EventType, owner: number, x: number, y: number, weight: 1 | 2 | 3, data: GameEvent["data"],
     link: { other?: number; causes?: number[]; decs?: number[] } = {}) {
     const w = this.w;
+    // One thing at a time: routine news on the heels of something notable from the same empire is minor.
+    if (weight === 2 && ROUTINE.has(type)) {
+      for (let i = w.events.length - 1; i >= 0 && w.tick - w.events[i].tick < ticks(6); i--) {
+        if (w.events[i].owner === owner && w.events[i].weight > 1) { weight = 1; break; }
+      }
+    }
     const uniq = (a: number[] = []) => [...new Set(a.filter((v) => v > 0))];
     const e: GameEvent = {
       id: w.events.length + 1, tick: w.tick, type, owner, other: link.other ?? -1, x, y, weight,
@@ -200,9 +265,9 @@ export class Sim {
     return Math.round(v);
   }
 
-  private can(p: Player, c: Stock) { return RES.every((r) => p.res[r] >= c[r]); }
-  private pay(p: Player, c: Stock) { for (const r of RES) p.res[r] -= c[r]; }
-  private lacks(p: Player, c: Stock) {
+  can(p: Player, c: Stock) { return RES.every((r) => p.res[r] >= c[r]); }
+  pay(p: Player, c: Stock) { for (const r of RES) p.res[r] -= c[r]; }
+  lacks(p: Player, c: Stock) {
     return RES.filter((r) => p.res[r] < c[r]).map((r) => `${Math.ceil(c[r] - p.res[r])} more ${r}`).join(", ");
   }
 
@@ -211,7 +276,7 @@ export class Sim {
       id: this.w.nextId++, type, owner, x, y, px: x, py: y, face: x < SIZE / 2 ? 1 : -1, hp: UNITS[type].hp, cd: 0, stun: 0,
       order: type === "fisher" ? { k: "fish", tile: -1, back: false } : isMilitary(type) ? { k: "guard", x, y } : { k: "idle" },
       dec, path: [], target: 0, carry: 0, carryRes: "", hidden: false, loud: 0, still: 0, run: 0, flee: 0, aboard: 0,
-      squad: "", goal: -1, repath: 0, job: "",
+      squad: "", goal: -1, repath: 0, job: "", loot: null, swam: 0, wet: -1,
     };
     this.w.units.push(u);
     this.units.set(u.id, u);
@@ -223,23 +288,30 @@ export class Sim {
     const d = BUILDINGS[type];
     const b: Building = {
       id: this.w.nextId++, type, owner, x, y, w: d.w, h: d.h, hp: Math.ceil(d.hp * 0.1), done: 0, need: ticks(d.time) * 2,
-      queue: [], research: null, rx: -1, ry: -1, cd: 0, dec, hit: -9999, hitBy: -1,
+      queue: [], research: null, rx: -1, ry: -1, cd: 0, dec, hit: -9999, hitBy: -1, fire: null,
     };
     this.w.buildings.push(b);
+    this.houses.set(b.id, b);
     if (type !== "farm") this.footprint(b, 1);
     return b;
   }
 
   private footprint(b: Building, v: number) {
     for (let y = b.y; y < b.y + b.h; y++) for (let x = b.x; x < b.x + b.w; x++) this.w.block[y * SIZE + x] = v;
+    groundChanged(this.w);
   }
 
   // ---------------------------------------------------------------- commands
 
   /** Apply a decision at the current tick. Returns one line per command saying what came of it. */
-  apply(rec: Pick<DecisionRecord, "id" | "player" | "commands">): string[] {
+  apply(rec: Pick<DecisionRecord, "id" | "player" | "commands"> & Partial<Pick<DecisionRecord, "by" | "intent" | "seen" | "error">>): string[] {
     const p = this.w.players[rec.player];
     if (!p?.alive || this.w.over) return [];
+    if (!rec.by && !rec.error) {
+      if (rec.intent) p.intent = rec.intent;
+      // Advice counts as heard once an answer comes from a report that carried it.
+      for (const c of p.counsel) if (c.tick <= (rec.seen ?? this.w.tick)) c.done = true;
+    }
     return rec.commands.slice(0, 24).map((c) => {
       try {
         return this.command(p, c, rec.id);
@@ -260,6 +332,8 @@ export class Sim {
       p.plans.push({ name, when: c.when, then: c.then.slice(0, 8), dec, event, tick: this.w.tick });
       return `plan "${name}" is standing`;
     }
+    if (c.do === "counsel") return takeCounsel(this, p, c.text, dec);
+    if (c.do === "reply") return giveReply(this, p, c.text, dec);
     if (c.do === "cancel_plan") {
       p.plans = p.plans.filter((q) => q.name !== c.name);
       return `plan "${c.name}" cancelled`;
@@ -300,7 +374,7 @@ export class Sim {
 
   isIdle(u: Unit) { return u.order.k === "idle" || (u.order.k === "guard" && !u.target && u.path.length === 0); }
 
-  private order(u: Unit, o: Order, dec: number) {
+  order(u: Unit, o: Order, dec: number) {
     if (u.order.k === "gather") u.job = u.order.res;
     u.order = o;
     u.dec = dec;
@@ -314,13 +388,14 @@ export class Sim {
   private basic(p: Player, c: BasicCommand, dec: number): string {
     const w = this.w;
     switch (c.do) {
-      case "say": {
-        const text = String(c.text ?? "").replace(/\s+/g, " ").trim().slice(0, 160);
-        if (!text) return "say failed: empty";
-        const s = w.starts[p.id];
-        this.emit("say", p.id, s.x, s.y, 1, { text }, { decs: [dec] });
-        return "said";
-      }
+      case "say": return sayTo(this, p, c, dec);
+      case "offer": return makeOffer(this, p, c, dec);
+      case "answer": return answerOffer(this, p, c, dec);
+      case "break": return breakPact(this, p, c, dec);
+      case "tribute": return sendTribute(this, p, c, dec);
+      case "exchange": return exchange(this, p, c);
+      case "path": return setPath(this, p, c, dec);
+      case "steal": case "spy": case "sabotage": return startErrand(this, p, c, dec);
       case "squad": {
         const name = String(c.name ?? "").replace(/^@/, "").trim().slice(0, 24);
         const us = this.select(p.id, c.units, 0, 0);
@@ -337,12 +412,14 @@ export class Sim {
         const cap = this.cap(p.id);
         let pop = this.pop(p.id), made = 0, why = "";
         for (; made < count; made++) {
-          if (pop >= cap) { why = `population limit ${cap} reached, build a village`; break; }
+          if (pop >= cap) { why = `population limit ${cap} reached, build a house or a village`; break; }
           if (!this.can(p, d.cost)) { why = `need ${this.lacks(p, d.cost)}`; break; }
-          const shop = shops.reduce((a, b) => (b.queue.length < a.queue.length ? b : a));
+          // A camp trains slowly, so it counts as busier than it is.
+          const wait = (b: Building) => (b.queue.length + 1) * (b.type === "camp" ? CAMP_SLOW : 1);
+          const shop = shops.reduce((a, b) => (wait(b) < wait(a) ? b : a));
           if (shop.queue.length >= 8) { why = "queues are full"; break; }
           this.pay(p, d.cost);
-          shop.queue.push({ unit: c.unit, left: ticks(d.time), dec });
+          shop.queue.push({ unit: c.unit, left: Math.round(ticks(d.time) * (shop.type === "camp" ? CAMP_SLOW : 1)), dec });
           if (c.x !== undefined && c.y !== undefined) { shop.rx = clampTile(c.x); shop.ry = clampTile(c.y); }
           pop++;
         }
@@ -378,7 +455,6 @@ export class Sim {
       case "build": {
         const d = BUILDINGS[c.building];
         if (!d) return `build failed: no building called ${c.building}`;
-        if (c.building === "keep") return "build failed: a keep cannot be rebuilt";
         if (!this.can(p, d.cost)) return `build ${c.building} failed: need ${this.lacks(p, d.cost)}`;
         const spot = this.site(p.id, c.building, clampTile(c.x), clampTile(c.y));
         if (!spot) return `build ${c.building} failed: no room near ${clampTile(c.x)},${clampTile(c.y)}${c.building === "dock" ? " that touches water" : ""} on explored ground`;
@@ -442,8 +518,14 @@ export class Sim {
         let x = 0, y = 0;
         const haven = c.do === "retreat" ? this.haven(p.id) : null;
         if (c.do === "retreat") { x = haven!.x; y = haven!.y; } else { x = clampTile(c.x); y = clampTile(c.y); }
+        if (c.do === "attack") {
+          const no = this.sworn(p.id, x, y);
+          if (no) return `attack refused: ${no}`;
+        }
         const us = this.select(p.id, c.units, x, y, (u) => u.type !== "fisher" || c.do === "move");
         if (!us.length) return `${c.do} failed: no such units`;
+        const wade = (c.do === "move" || c.do === "attack" || c.do === "retreat") && !!c.swim;
+        const crossing = wade ? this.party(p.id, us.filter((u) => domainOf(u.type) !== "boat" && u.type !== "ram"), dec) : 0;
         if (c.do === "ambush") return this.setAmbush(p, us, x, y, c.trigger ?? 4.5, dec);
         for (const d of ["foot", "horse", "boat"] as Domain[]) {
           const mine = us.filter((u) => domainOf(u.type) === d);
@@ -451,14 +533,16 @@ export class Sim {
           const slots = spread(w, x, y, mine.length, d);
           mine.forEach((u, i) => {
             const s = slots[i % Math.max(1, slots.length)] ?? tileOf(u.x, u.y);
-            const o: Order = c.do === "attack" ? { k: "attack", x: tx(s), y: ty(s), target: 0, arrived: false }
+            const swim = u.type === "ram" || d === "boat" ? 0 : crossing;
+            const o: Order = c.do === "attack" ? { k: "attack", x: tx(s), y: ty(s), target: 0, arrived: false, swim }
               : c.do === "guard" ? { k: "guard", x: tx(s), y: ty(s) }
-              : c.do === "retreat" ? { k: "retreat", x: tx(s), y: ty(s) }
-              : { k: "move", x: tx(s), y: ty(s) };
+              : c.do === "retreat" ? { k: "retreat", x: tx(s), y: ty(s), swim }
+              : { k: "move", x: tx(s), y: ty(s), swim };
             this.order(u, o, dec);
           });
         }
-        return `${us.length} units: ${c.do}${c.do === "retreat" ? "ing" : ` to ${x},${y}`}`;
+        const dry = wade ? us.filter((u) => u.type === "ram").length : 0;
+        return `${us.length} units: ${c.do}${c.do === "retreat" ? "ing" : ` to ${x},${y}`}${wade ? `, swimming where that is shorter${dry ? `; ${dry} rams cannot swim and go round` : ""}` : ""}`;
       }
       case "ferry": return this.setFerry(p, c.units, clampTile(c.x), clampTile(c.y), dec);
       default:
@@ -466,10 +550,42 @@ export class Sim {
     }
   }
 
-  private haven(p: number) {
-    const own = this.w.buildings.filter((b) => b.owner === p && b.done >= b.need);
-    const b = own.find((q) => q.type === "hospital") ?? own.find((q) => q.type === "keep") ?? own[0];
-    return b ? { x: b.x + 1, y: b.y + b.h + 1 } : { x: this.w.starts[p].x, y: this.w.starts[p].y };
+  /** Why an attack on this spot would break a promise, or "" when it would not. */
+  private sworn(p: number, x: number, y: number): string {
+    const w = this.w;
+    let friend = -1, foe = false;
+    const weigh = (owner: number) => { if (owner === p) return; if (this.atPeace(p, owner)) friend = owner; else foe = true; };
+    for (const k of w.players[p].known) if (Math.abs(k.x - x) <= 5 && Math.abs(k.y - y) <= 5) weigh(k.owner);
+    this.near(x + 0.5, y + 0.5, 4, (u) => { if (this.canSee(p, u) && u.owner !== p) { if (this.hostile(p, u)) foe = true; else weigh(u.owner); } });
+    if (friend < 0 || foe) return "";
+    const t = this.pact(p, friend)!;
+    return `you have ${t.kind === "peace" ? "peace" : "an alliance"} with ${w.players[friend].name} for ${Math.ceil((t.until - w.tick) / TPS / 60)} more minutes. Break it first if you mean it`;
+  }
+
+  /** Register a party that will swim, so that the crossing is told as one event. */
+  party(owner: number, us: Unit[], dec: number): number {
+    if (!us.length) return 0;
+    const count: Record<string, number> = {};
+    for (const u of us) count[u.type] = (count[u.type] ?? 0) + 1;
+    const id = this.w.nextId++;
+    this.w.crossings.push({ id, owner, dec, tick: this.w.tick, last: 0, event: 0, count, drowned: {}, x: us[0].x, y: us[0].y });
+    return id;
+  }
+
+  /** The main home: a keep before a village before a camp. */
+  hub(p: number): Building | undefined {
+    let best: Building | undefined, rank = -1;
+    for (const b of this.w.buildings) {
+      if (b.owner !== p || !HUBS.includes(b.type)) continue;
+      const v = HUBS.indexOf(b.type) + (b.done >= b.need ? 3 : 0);
+      if (v > rank) { rank = v; best = b; }
+    }
+    return best;
+  }
+
+  haven(p: number) {
+    const b = this.w.buildings.find((q) => q.owner === p && q.done >= q.need && q.type === "hospital") ?? this.hub(p);
+    return b ? { x: b.x + Math.floor(b.w / 2), y: Math.min(SIZE - 1, b.y + b.h + 1) } : { x: this.w.starts[p].x, y: this.w.starts[p].y };
   }
 
   private setAmbush(p: Player, us: Unit[], x: number, y: number, trigger: number, dec: number): string {
@@ -575,12 +691,21 @@ export class Sim {
   // ---------------------------------------------------------------- movement
 
   /** Walk toward a point. 0 = on the way, 1 = there, 2 = as close as it can get. */
-  private go(u: Unit, x: number, y: number, tol: number): 0 | 1 | 2 {
+  /** How this unit gets about right now. Someone already in the water swims, whatever the order. */
+  private way(u: Unit): Domain {
+    const d = domainOf(u.type), o = u.order;
+    if (d === "boat" || u.type === "ram" || !(this.wet(u) || ("swim" in o && o.swim > 0))) return d;
+    return d === "horse" ? "swimhorse" : "swim";
+  }
+  /** In deep water, on its own arms and legs. */
+  wet(u: Unit) { const i = tileOf(u.x, u.y); return this.w.terrain[i] === T.water && !this.w.road[i] && !isBoat(u.type) && !u.aboard; }
+
+  go(u: Unit, x: number, y: number, tol: number): 0 | 1 | 2 {
     const w = this.w;
     if (dist(u.x, u.y, x, y) <= tol) { u.path = []; u.goal = -1; return 1; }
     const goal = tileOf(x, y), here = tileOf(u.x, u.y);
     if (u.goal !== goal && w.tick >= u.repath) {
-      u.path = findPath(w, here, goal, domainOf(u.type), this.avoid(u.owner));
+      u.path = findPath(w, here, goal, this.way(u), this.avoid(u.owner));
       u.goal = goal;
       u.repath = w.tick + (u.path.length > 12 ? 10 : 5);
     }
@@ -589,23 +714,23 @@ export class Sim {
     if (w.tick >= u.repath) {
       u.goal = -1;
       u.repath = w.tick + 30;
-      const path = findPath(w, here, goal, domainOf(u.type), this.avoid(u.owner));
+      const path = findPath(w, here, goal, this.way(u), this.avoid(u.owner));
       if (path.length) { u.path = path; u.goal = goal; return 0; }
     }
     return 2;
   }
 
   private avoid(p: number) {
-    const known = this.w.traps.filter((t) => t.owner !== p && t.known & (1 << p));
+    const known = this.w.traps.filter((t) => t.owner !== p && (t.known & (1 << p)) !== 0);
     return known.length ? known.map((t) => t.tile) : undefined;
   }
 
   private step(u: Unit, x: number, y: number, along: boolean) {
     const w = this.w;
-    const here = tileOf(u.x, u.y);
-    if (along && tileCost(w, tileOf(x, y), domainOf(u.type)) === 0) { u.path = []; u.goal = -1; return; }
-    const cost = tileCost(w, here, domainOf(u.type)) || 1;
-    const pace = UNITS[u.type].speed / TPS / cost;
+    const here = tileOf(u.x, u.y), way = this.way(u);
+    if (along && tileCost(w, tileOf(x, y), way) === 0) { u.path = []; u.goal = -1; return; }
+    const cost = tileCost(w, here, way) || 1;
+    const pace = (UNITS[u.type].speed / TPS / cost) * (u.type === "thief" ? 1.25 - 0.25 * this.light : 1);
     const d = dist(u.x, u.y, x, y);
     if (Math.abs(x - u.x) > 0.08) u.face = x > u.x ? 1 : -1;
     if (d <= pace) {
@@ -616,7 +741,62 @@ export class Sim {
       u.y += ((y - u.y) / d) * pace;
     }
     u.still = 0;
+    if (w.terrain[tileOf(u.x, u.y)] === T.water && this.wet(u)) this.wade(u);
     if (UNITS[u.type].kind === "cavalry") u.run = w.terrain[here] === T.forest ? 0 : u.run + Math.min(d, pace);
+  }
+
+  /** Every new tile of deep water may be the last. */
+  private wade(u: Unit) {
+    const w = this.w, i = tileOf(u.x, u.y);
+    u.run = 0;
+    const id = "swim" in u.order ? u.order.swim : 0, c = id ? w.crossings.find((q) => q.id === id) : undefined;
+    if (c) c.last = w.tick;
+    if (u.wet === i) return;
+    u.wet = i;
+    this.fxAt("splash", u.x, u.y, u.x, u.y, u.owner);
+    if (c) {
+      if (!c.event) {
+        c.x = u.x; c.y = u.y;
+        c.event = this.emit("crossing", u.owner, u.x, u.y, 2, { count: { ...c.count }, place: this.water(u.x, u.y) }, { decs: [c.dec] });
+      }
+      u.swam = c.event;
+    }
+    if (this.rand() >= drownChance(u.type, w.players[u.owner].techs)) return;
+    u.hp = 0;
+    w.players[u.owner].losses++;
+    this.fxAt("fall", u.x, u.y, u.x, u.y, u.owner);
+    if (u.loot) u.loot = null;
+    if (c) c.drowned[u.type] = (c.drowned[u.type] ?? 0) + 1;
+  }
+
+  /** The nearest named water. */
+  private water(x: number, y: number) {
+    let name = "the water", bd = 1e9;
+    for (const q of this.w.places) {
+      if (q.kind !== "river" && q.kind !== "lake" && q.kind !== "ford") continue;
+      const d = dist(q.x, q.y, x, y) - (q.kind === "river" ? 22 : q.kind === "lake" ? 8 : 0);
+      if (d < bd) { bd = d; name = q.name; }
+    }
+    return name;
+  }
+
+  /** Close the book on crossings once the last of the party is on dry land. */
+  private landfall() {
+    const w = this.w;
+    if (!w.crossings.length) return;
+    for (const c of w.crossings) {
+      if (!c.event || w.tick - c.last < ticks(8)) continue;
+      const lost = Object.values(c.drowned).reduce((a, b) => a + b, 0), all = Object.values(c.count).reduce((a, b) => a + b, 0);
+      if (lost) {
+        const id = this.emit("drowned", c.owner, c.x, c.y, lost >= 3 || lost * 4 >= all ? 2 : 1, { count: { ...c.drowned }, of: all, place: this.water(c.x, c.y) }, { causes: [c.event], decs: [c.dec] });
+        mood(this, w.players[c.owner], "happiness", -Math.min(6, lost), "drowned", (n) => `${n} drowned swimming ${this.water(c.x, c.y)}`, id, lost);
+        for (const t in c.drowned) c.count[t] -= c.drowned[t];
+      }
+      // The march may meet another river; that is a crossing of its own.
+      c.event = 0;
+      c.drowned = {};
+    }
+    w.crossings = w.crossings.filter((c) => c.event || w.tick - c.tick < ticks(5) || w.units.some((u) => "swim" in u.order && u.order.swim === c.id));
   }
 
   // ---------------------------------------------------------------- combat
@@ -625,10 +805,11 @@ export class Sim {
     let best: Unit | undefined, bd = 1e9;
     const naval = isBoat(u.type), ranged = UNITS[u.type].range > 2;
     this.near(x, y, r, (t) => {
-      if (t.owner === u.owner || !this.canSee(u.owner, t)) return;
+      if (!this.hostile(u.owner, t) || !this.canSee(u.owner, t)) return;
       if (!ranged && isBoat(t.type) !== naval) return;
       let d = dist(u.x, u.y, t.x, t.y);
       if (t.type === "villager" || t.type === "scout" || t.type === "fisher") d += 2.5;
+      if (this.wet(t)) d -= 1;
       if (u.type === "spearman" && t.type === "knight") d -= 1.5;
       if (u.type === "knight" && t.type === "archer") d -= 2;
       if (d < bd || (d === bd && best && t.id < best.id)) { bd = d; best = t; }
@@ -637,10 +818,11 @@ export class Sim {
   }
 
   /** Fight anything hostile within reach of a post. Returns false when there is nothing to fight. */
-  private fight(u: Unit, cx: number, cy: number, leash: number): boolean {
-    if (UNITS[u.type].atk === 0) return false;
+  fight(u: Unit, cx: number, cy: number, leash: number): boolean {
+    // Nobody swims and swings a sword at once.
+    if (UNITS[u.type].atk === 0 || this.wet(u)) return false;
     let t = u.target ? this.units.get(u.target) : undefined;
-    if (t && (t.hp <= 0 || t.aboard || !this.canSee(u.owner, t) || dist(t.x, t.y, cx, cy) > leash + 1.5)) t = undefined;
+    if (t && (t.hp <= 0 || !this.hostile(u.owner, t) || t.aboard || !this.canSee(u.owner, t) || dist(t.x, t.y, cx, cy) > leash + 1.5)) t = undefined;
     if (!t || (this.w.tick + u.id) % 5 === 0) t = this.acquire(u, u.x, u.y, Math.min(leash, UNITS[u.type].sight)) ?? t;
     if (t && dist(t.x, t.y, cx, cy) > leash + 1.5) t = undefined;
     u.target = t?.id ?? 0;
@@ -659,10 +841,10 @@ export class Sim {
   }
 
   private assault(u: Unit, r: number): boolean {
-    if (UNITS[u.type].atk === 0) return false;
+    if (UNITS[u.type].atk === 0 || this.wet(u)) return false;
     let best: Building | undefined, bd = r;
     for (const b of this.w.buildings) {
-      if (b.owner === u.owner || !this.sees(u.owner, b)) continue;
+      if (this.atPeace(b.owner, u.owner) || !this.sees(u.owner, b)) continue;
       const d = rectDist(b, u.x, u.y) + (b.type === "farm" ? 2 : 0) - (b.type === "keep" ? 1 : 0);
       if (d < bd) { bd = d; best = b; }
     }
@@ -682,10 +864,11 @@ export class Sim {
     u.cd = ticks(d.cooldown);
     u.loud = w.tick + LOUD_FOR;
     const ambush = u.order.k === "ambush" && u.order.sprung > 0 && w.tick - u.order.sprung <= 8;
+    const heart = fightRate(me.vitals);
     const battle = this.clash(u, t);
     if (d.range > 2) {
       const pen = (me.techs.includes("bodkin") && u.type === "archer" ? 4 : 1) + (ambush ? 1 : 0);
-      this.shoot(u.x, u.y, u.owner, t, d.atk * (ambush ? 2 : 1) * (w.terrain[tileOf(u.x, u.y)] === T.hill ? 1.2 : 1), pen, u, battle);
+      this.shoot(u.x, u.y, u.owner, t, d.atk * heart * (ambush ? 2 : 1) * (w.terrain[tileOf(u.x, u.y)] === T.hill ? 1.2 : 1), pen, u, battle);
       return;
     }
     let dmg = d.atk + (me.techs.includes("blades") && isSoldier(u.type) ? 3 : 0);
@@ -708,11 +891,14 @@ export class Sim {
     }
     u.run = 0;
     this.fxAt("hit", t.x, t.y, u.x, u.y, u.owner);
-    this.hurt(t, Math.max(1, dmg - this.armor(t)), u, battle);
+    this.hurt(t, Math.max(1, dmg * heart - this.armor(t)), u, battle);
   }
 
   private shoot(x: number, y: number, owner: number, t: Unit, atk: number, pen: number, by: Unit | null, battle: Battle) {
-    const armor = this.armor(t);
+    const swimming = this.wet(t);
+    // A head above water has no shield in front of it.
+    const armor = swimming ? 0 : this.armor(t);
+    if (swimming) atk *= 1.5;
     const glance = this.rand() < glanceChance(armor, pen);
     this.fxAt("arrow", x, y, t.x, t.y, owner);
     if (glance) {
@@ -737,13 +923,15 @@ export class Sim {
     w.players[t.owner].hurt = w.tick;
     t.loud = w.tick + LOUD_FOR;
     if (t.type === "villager" || t.type === "scout") {
-      if (t.order.k !== "move" && t.order.k !== "retreat") t.flee = w.tick + ticks(6);
-    } else if (!t.target && t.order.k === "guard" && this.canSee(t.owner, by)) t.target = by.id;
+      if (t.order.k !== "move" && t.order.k !== "retreat") t.flee = w.tick + ticks(10);
+    } else if (t.type === "thief") homeward(t);
+    else if (!t.target && t.order.k === "guard" && this.hostile(t.owner, by) && this.canSee(t.owner, by)) t.target = by.id;
   }
 
   private hurt(t: Unit, dmg: number, by: Unit | null, battle: Battle, owner = by?.owner ?? -1) {
     if (t.hp <= 0) return;
     t.hp -= dmg;
+    if (owner >= 0) this.w.players[t.owner].hurtBy[owner] = this.w.tick;
     if (by) this.wake(t, by);
     else this.w.players[t.owner].hurt = this.w.tick;
     if (t.hp > 0) return;
@@ -756,6 +944,7 @@ export class Sim {
   private lose(t: Unit, owner: number, battle: Battle | null, by: Unit | null) {
     const w = this.w, p = w.players[t.owner];
     p.losses++;
+    if (t.type === "thief" && owner >= 0) this.arrest(t, owner, by);
     if (owner >= 0) {
       w.players[owner].kills++;
       w.players[owner].plunder += worth(UNITS[t.type].cost);
@@ -765,7 +954,11 @@ export class Sim {
       lost[t.type] = (lost[t.type] ?? 0) + 1;
       battle.lostValue[t.owner] = (battle.lostValue[t.owner] ?? 0) + worth(UNITS[t.type].cost);
     }
-    if (t.type === "villager" && owner >= 0 && w.tick - p.raidedAt > ticks(30)) {
+    if (t.type === "villager" && owner >= 0) {
+      const place = this.place(t.x, t.y);
+      mood(this, p, "happiness", -2, `raid${owner}`, (n) => `${n} villager${n > 1 ? "s" : ""} killed near ${place} by ${w.players[owner].name}`, w.events.length + (w.tick - p.raidedAt > ticks(90) ? 1 : 0));
+    }
+    if (t.type === "villager" && owner >= 0 && w.tick - p.raidedAt > ticks(90)) {
       p.raidedAt = w.tick;
       this.emit("raid", owner, t.x, t.y, 2, { place: this.place(t.x, t.y) }, { other: t.owner, decs: [by?.dec ?? 0] });
     }
@@ -776,21 +969,36 @@ export class Sim {
     }
   }
 
+  /** A thief is brought down: the goods go back, and everyone learns whose it was. */
+  private arrest(t: Unit, owner: number, by: Unit | null) {
+    const w = this.w, o = t.order, job = o.k === "steal" || o.k === "spy" || o.k === "sabotage" ? o.k : t.loot ? "steal" : "";
+    if (!job) return;
+    const from = t.loot ? t.loot.from : (o as { to: number }).to;
+    const pact = !!this.pact(t.owner, from);
+    const goods = t.loot?.goods ?? null;
+    if (goods && w.players[from].alive) for (const r of RES) w.players[from].res[r] += goods[r];
+    const id = this.emit("caught", owner, t.x, t.y, pact ? 3 : 2, { job, goods, victim: from, pact, place: this.place(t.x, t.y) },
+      { other: t.owner, causes: [t.loot?.event ?? 0, t.swam], decs: [t.dec, by?.dec ?? 0] });
+    w.players[from].wronged[t.owner] = w.tick;
+    if (from === owner) mood(this, w.players[owner], "happiness", 2, "caught", () => `a thief of ${w.players[t.owner].name} was caught`, id);
+    t.loot = null;
+  }
+
   private rescue(t: Unit): boolean {
     if (!isSoldier(t.type)) return false;
     const w = this.w;
     for (const b of w.buildings) {
       if (b.owner !== t.owner || b.type !== "hospital" || b.done < b.need || b.cd > 0) continue;
-      if (rectDist(b, t.x, t.y) > 14 || this.rand() > 0.55) continue;
+      if (rectDist(b, t.x, t.y) > 14 || this.rand() > 0.5) continue;
       const spot = spread(w, b.x + b.w / 2, b.y + b.h / 2, 1, "foot")[0];
       if (spot === undefined) continue;
-      b.cd = ticks(3);
+      b.cd = ticks(8);
       t.hp = UNITS[t.type].hp * 0.25;
       t.x = t.px = tx(spot); t.y = t.py = ty(spot);
       this.order(t, { k: "guard", x: t.x, y: t.y }, t.dec);
-      t.stun = ticks(8);
+      t.stun = ticks(20);
       const p = w.players[t.owner];
-      if (w.tick - p.savedAt > ticks(25)) {
+      if (w.tick - p.savedAt > ticks(90)) {
         this.emit("saved", t.owner, t.x, t.y, 1, { unit: t.type }, { decs: [b.dec] });
         p.savedAt = w.tick;
       }
@@ -810,33 +1018,55 @@ export class Sim {
     this.damage(b, Math.max(1, d.atk * mult), u);
   }
 
-  private damage(b: Building, dmg: number, by: Unit) {
+  /** Wear a building down. `by` is a unit, or whoever set the fire. */
+  damage(b: Building, dmg: number, by: { owner: number; dec: number; type?: UnitType; swam?: number }, fire?: Building["fire"]) {
+    // Several blows can land in the tick that brings it down; it falls only once.
+    if (b.hp <= 0) return;
     const w = this.w, p = w.players[b.owner];
     b.hp -= dmg;
-    b.hit = w.tick;
-    b.hitBy = by.owner;
-    p.hurt = w.tick;
+    if (!fire) { b.hit = w.tick; b.hitBy = by.owner; p.hurt = w.tick; p.hurtBy[by.owner] = w.tick; }
     if (b.hp > 0) return;
     b.hp = 0;
     if (b.type !== "farm") this.footprint(b, 0);
-    const foe = w.players[by.owner];
+    const foe = w.players[by.owner], raw = b.done < b.need, home = HUBS.includes(b.type) && !raw, small = raw || b.type === "farm" || b.type === "house", place = this.place(b.x, b.y);
     foe.razed++;
     foe.plunder += worth(BUILDINGS[b.type].cost);
     const near = this.battleAt(b.x, b.y, 10);
-    const event = this.emit("razed", by.owner, b.x + b.w / 2, b.y + b.h / 2, b.type === "keep" ? 3 : b.type === "farm" ? 1 : 2,
-      { building: b.type, place: this.place(b.x, b.y) }, { other: b.owner, causes: [near?.started ?? 0], decs: [by.dec] });
-    if (b.type === "keep") this.eliminate(b.owner, by.owner, event);
+    const event = this.emit("razed", by.owner, b.x + b.w / 2, b.y + b.h / 2, home ? 3 : small ? 1 : 2,
+      { building: b.type, place, ...(raw ? { raw } : {}), ...(fire ? { fire: true, unseen: !fire.seen } : {}) }, { other: b.owner, causes: [near?.started ?? 0, fire?.event ?? 0, by.swam ?? 0], decs: [by.dec] });
+    mood(this, p, "happiness", home ? -8 : small ? -1.5 : -3, `razed${b.type}`,
+      (n) => (n > 1 ? `${n} buildings burned near ${place}` : `the ${BUILDINGS[b.type].label} near ${place} was burned down`), event);
+    if (!raw && LOOT[b.type] && by.type && isSoldier(by.type)) this.loot(p, foe, b, event, by.dec);
+    if (HUBS.includes(b.type)) p.ruin = { by: by.owner, event };
   }
 
-  private eliminate(p: number, by: number, cause: number) {
-    const w = this.w;
-    w.players[p].alive = false;
-    w.players[p].plans = [];
+  /** Soldiers who take a place that holds goods carry off a share of everything its owner has. */
+  private loot(from: Player, to: Player, b: Building, cause: number, dec: number) {
+    const goods = stock(), share = LOOT[b.type]!;
+    for (const r of RES) { goods[r] = Math.floor(from.res[r] * share); from.res[r] -= goods[r]; to.res[r] += goods[r]; }
+    if (worth(goods) < 10) return;
+    to.plunder += worth(goods);
+    const id = this.emit("looted", to.id, b.x + b.w / 2, b.y + b.h / 2, 2, { building: b.type, goods, place: this.place(b.x, b.y) }, { other: from.id, causes: [cause], decs: [dec] });
+    mood(this, to, "happiness", 2, "looted", () => `the army brought home ${from.name}'s goods`, id);
+  }
+
+  /** Out of the match: no home left and nobody to raise another. */
+  eliminate(p: number) {
+    const w = this.w, lost = w.players[p];
+    lost.alive = false;
+    lost.plans = [];
     for (const u of w.units) if (u.owner === p) u.hp = 0;
     for (const b of w.buildings) if (b.owner === p) { b.hp = 0; if (b.type !== "farm") this.footprint(b, 0); }
+    w.units = w.units.filter((u) => u.hp > 0);
+    w.buildings = w.buildings.filter((b) => b.hp > 0);
+    this.index();
     w.traps = w.traps.filter((t) => t.owner !== p);
-    const { x, y } = w.starts[p];
-    const event = this.emit("fallen", by, x, y, 3, {}, { other: p, causes: [cause] });
+    w.pacts = w.pacts.filter((t) => t.a !== p && t.b !== p);
+    w.offers = w.offers.filter((o) => o.from !== p && o.to !== p);
+    this.treaties();
+    const { x, y } = w.starts[p], by = lost.ruin.by;
+    const event = this.emit("fallen", by, x, y, 3, {}, { other: p, causes: [lost.ruin.event, lost.hungerEvent] });
+    for (const q of w.players) if (q.alive) mood(this, q, "happiness", q.id === by ? 6 : -3, "fallen", () => (q.id === by ? `${lost.name} is beaten` : `a neighbour, ${lost.name}, is gone`), event);
     const left = w.players.filter((q) => q.alive);
     if (left.length === 1) this.finish(left[0].id, "conquest", event);
   }
@@ -849,17 +1079,17 @@ export class Sim {
     w.over = { winner, reason, tick: w.tick };
   }
 
-  private fxAt(k: Fx["k"], x: number, y: number, x2: number, y2: number, owner: number) {
+  fxAt(k: Fx["k"], x: number, y: number, x2: number, y2: number, owner: number) {
     this.w.fx.push({ k, tick: this.w.tick, x, y, x2, y2, owner });
   }
 
   // ---------------------------------------------------------------- battles
 
-  private battleAt(x: number, y: number, r: number) {
+  battleAt(x: number, y: number, r: number) {
     return this.w.battles.find((b) => dist(b.x, b.y, x, y) <= r);
   }
 
-  private clash(a: { owner: number; id: number; type?: UnitType; dec: number; x: number; y: number }, t: Unit): Battle {
+  private clash(a: { owner: number; id: number; type?: UnitType; dec: number; x: number; y: number; swam?: number }, t: Unit): Battle {
     const w = this.w;
     let b = w.battles.find((q) => dist(q.x, q.y, t.x, t.y) <= 9);
     if (!b) {
@@ -881,11 +1111,17 @@ export class Sim {
     if (a.type && isMilitary(a.type)) enlist(a.id, a.owner);
     if (isMilitary(t.type)) enlist(t.id, t.owner);
     for (const d of [a.dec, t.dec]) if (d && !b.decs.includes(d)) b.decs.push(d);
-    if (!b.started && b.fighters.length >= 5) {
+    for (const s of [a.swam, t.swam]) if (s && !b.causes.includes(s) && w.tick - w.events[s - 1].tick < ticks(420)) b.causes.push(s);
+    // A battle takes soldiers on two sides. One side hunting villagers is a raid, and told as one.
+    const sides = b.sides.map((o) => b.force[o] ?? 0).sort((p, q) => q - p);
+    if (!b.started && b.fighters.length >= 6 && (sides[1] ?? 0) >= 2) {
       b.place = this.place(b.x, b.y);
       b.nth = w.battleNames[b.place] = (w.battleNames[b.place] ?? 0) + 1;
       const [p, q] = b.sides;
-      b.started = this.emit("battle", p, b.x, b.y, 2, { place: b.place, nth: b.nth, sides: b.sides.slice() },
+      // The first blood after a broken pact is remembered as what it was.
+      const breach = w.breaches.find((x) => !x.answered && w.tick - x.tick < ticks(600) && b.sides.includes(x.by) && b.sides.includes(x.against));
+      if (breach) { breach.answered = true; b.causes.unshift(breach.event); }
+      b.started = this.emit("battle", p, b.x, b.y, breach ? 3 : 2, { place: b.place, nth: b.nth, sides: b.sides.slice(), ...(breach ? { betrayal: !breach.grounds, by: breach.by } : {}) },
         { other: q, causes: [...b.causes, w.players[p].spotEvent[q], w.players[q].spotEvent[p]], decs: b.decs });
     }
     return b;
@@ -894,20 +1130,28 @@ export class Sim {
   private settle() {
     const w = this.w;
     for (const b of w.battles) {
-      if (w.tick - b.last < ticks(5) || !b.started) continue;
+      if (w.tick - b.last < LULL || !b.started) continue;
       const value = (o: number) => b.lostValue[o] ?? 0;
       const total = b.sides.reduce((s, o) => s + value(o), 0);
       // A passer-by who lost nothing did not win: only sides that committed soldiers count.
       const ranked = b.sides.filter((o) => (b.force[o] ?? 0) >= 2 || value(o) > 0).sort((p, q) => value(p) - value(q));
       const winner = ranked.length > 1 && (b.force[ranked[0]] ?? 0) >= 2 && total > 0 && value(ranked[ranked.length - 1]) > value(ranked[0]) * 1.25 + 30 ? ranked[0] : -1;
-      const end = this.emit("battle_end", winner, b.x, b.y, 3, {
+      const fell = b.sides.reduce((s, o) => s + Object.values(b.lost[o] ?? {}).reduce((x, y) => x + (y ?? 0), 0), 0);
+      const end = this.emit("battle_end", winner, b.x, b.y, fell >= 8 || total >= 600 ? 3 : 2, {
         place: b.place, nth: b.nth, sides: b.sides.slice(), lost: structuredClone(b.lost), glances: { ...b.glances },
         charges: b.charges, fighters: b.fighters.length, seconds: Math.round((b.last - b.start) / TPS), start: b.start,
       }, { other: ranked[ranked.length - 1], causes: [b.started, ...b.causes], decs: b.decs });
+      const what = `the ${b.nth > 1 ? `${b.nth}. ` : ""}battle near ${b.place}`;
+      for (const o of b.sides) {
+        if (!w.players[o].alive) continue;
+        const dead = Object.values(b.lost[o] ?? {}).reduce((x, y) => x + (y ?? 0), 0);
+        if (o === winner) mood(this, w.players[o], "happiness", 6, "won", () => `victory in ${what}`, end);
+        else if (dead) mood(this, w.players[o], "happiness", -Math.min(9, 2 + dead * 0.4), "lost", () => `${dead} lost in ${what}`, end);
+      }
       // The players who stayed out of it: what did they do with the time?
       for (const p of w.players) {
         if (!p.alive || b.sides.includes(p.id)) continue;
-        const did = w.events.filter((e) => e.owner === p.id && e.tick >= b.start &&
+        const did = w.events.slice(b.started - 1).filter((e) => e.owner === p.id && e.tick >= b.start &&
           (e.type === "built" || e.type === "founded" || e.type === "research" || e.type === "launched" || e.type === "landed" || e.type === "muster"));
         if (did.length >= 2) {
           const last = did[did.length - 1];
@@ -917,16 +1161,23 @@ export class Sim {
         }
       }
     }
-    w.battles = w.battles.filter((b) => w.tick - b.last < ticks(5));
+    w.battles = w.battles.filter((b) => w.tick - b.last < LULL);
   }
 
   // ---------------------------------------------------------------- one tick
+
+  /** 1 by day, 0 by night. */
+  light = 1;
+  /** What farms and bushes give in this season, as a share of the usual. */
+  private yield = 1;
 
   tick() {
     const w = this.w;
     if (w.over) return;
     w.tick++;
-    w.fx = w.fx.filter((f) => w.tick - f.tick < 8);
+    this.light = daylight(w.tick);
+    this.yield = harvest(w.tick);
+    if (w.fx.length) w.fx = w.fx.filter((f) => w.tick - f.tick < 8);
     this.index();
     if (w.tick % 2 === 0) this.checkPlans();
     for (const b of w.buildings) if (b.hp > 0) this.runBuilding(b);
@@ -938,9 +1189,13 @@ export class Sim {
     this.springTraps();
     if (w.units.some((u) => u.hp <= 0)) w.units = w.units.filter((u) => u.hp > 0);
     if (w.buildings.some((b) => b.hp <= 0)) w.buildings = w.buildings.filter((b) => b.hp > 0);
-    if (w.tick % VISION_EVERY === 0) { this.index(); this.see(); }
+    const p = w.tick % VISION_EVERY;
+    if (p < w.players.length && w.players[p].alive) { this.index(); this.look(p); }
     this.settle();
-    if (w.tick % ticks(5) === 0) for (const p of w.players) p.history.push(this.renown(p.id));
+    if (w.tick % 5 === 0) { this.landfall(); lapse(this); }
+    if (w.tick % ticks(5) === 0) tend(this);
+    const hour = w.tick % DAY_TICKS;
+    if (hour === 0 || hour === DAY_TICKS / 2) this.emit(hour ? "dusk" : "dawn", -1, SIZE / 2, SIZE / 2, 1, {});
     if (!w.over && w.tick >= ticks(w.setup.timeLimit)) {
       const best = w.players.filter((p) => p.alive).sort((a, b) => this.renown(b.id) - this.renown(a.id) || a.id - b.id)[0];
       this.finish(best.id, "renown", 0);
@@ -970,7 +1225,7 @@ export class Sim {
       case "enemy_near": {
         let n = 0, foe = -1;
         this.near(Number(c.x), Number(c.y), Math.max(1, Math.min(14, Number(c.r ?? 7))), (u) => {
-          if (u.owner !== p.id && this.canSee(p.id, u) && (c.unit && c.unit !== "any" ? u.type === c.unit : isMilitary(u.type))) { n++; foe = u.owner; }
+          if (this.hostile(p.id, u) && this.canSee(p.id, u) && (c.unit && c.unit !== "any" ? u.type === c.unit : isMilitary(u.type))) { n++; foe = u.owner; }
         });
         return n >= (c.count ?? 1) ? { x: Number(c.x), y: Number(c.y), foe } : null;
       }
@@ -985,7 +1240,8 @@ export class Sim {
 
   private runBuilding(b: Building) {
     const w = this.w, d = BUILDINGS[b.type], p = w.players[b.owner];
-    if (b.done < b.need) return;
+    if (b.fire) this.burn(b, b.fire);
+    if (b.done < b.need || b.hp <= 0) return;
     if (b.cd > 0) b.cd--;
     if (b.queue.length) {
       const job = b.queue[0];
@@ -998,27 +1254,36 @@ export class Sim {
       const { tech, dec } = b.research;
       b.research = null;
       p.techs.push(tech);
-      p.techEvent[tech] = this.emit("research", b.owner, b.x + 1, b.y + 1, 2, { tech }, { decs: [dec] });
+      p.techEvent[tech] = this.emit("research", b.owner, b.x + b.w / 2, b.y + b.h / 2, 2, { tech }, { decs: [dec] });
     }
     if (d.atk && b.cd <= 0) {
       const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
       let t: Unit | undefined, bd = 1e9;
       this.near(cx, cy, d.range!, (u, dd) => {
-        if (u.owner !== b.owner && this.canSee(b.owner, u) && dd < bd) { bd = dd; t = u; }
+        if (this.hostile(b.owner, u) && this.canSee(b.owner, u) && dd < bd) { bd = dd; t = u; }
       });
       if (t) {
-        b.cd = ticks(1.7);
+        b.cd = ticks(2.8);
         this.shoot(cx, cy - 0.6, b.owner, t, d.atk, 1, null, this.clash({ owner: b.owner, id: b.id, dec: b.dec, x: cx, y: cy }, t));
       }
     }
     if (b.type === "hospital") {
-      this.near(b.x + 1, b.y + 1, 6.5, (u) => {
+      this.near(b.x + b.w / 2, b.y + b.h / 2, 7, (u) => {
         const max = UNITS[u.type].hp;
         if (u.owner === b.owner && u.hp < max && !isBoat(u.type) && u.type !== "ram") {
-          u.hp = Math.min(max, u.hp + 2.2 / TPS);
+          u.hp = Math.min(max, u.hp + (0.5 + p.vitals.health * 0.008) / TPS);
           if ((w.tick + u.id) % 8 === 0) this.fxAt("heal", u.x, u.y, u.x, u.y, u.owner);
         }
       });
+    }
+  }
+
+  private burn(b: Building, f: NonNullable<Building["fire"]>) {
+    const w = this.w;
+    if (w.tick >= f.until) { b.fire = null; return; }
+    if (w.tick % 5 === 0) {
+      this.fxAt("fire", b.x + b.w / 2, b.y + b.h / 2, b.x, b.y, b.owner);
+      this.damage(b, BUILDINGS[b.type].hp * 0.0075, { owner: f.by, dec: f.dec }, f);
     }
   }
 
@@ -1030,7 +1295,7 @@ export class Sim {
     if (spot === undefined) return;
     const u = this.addUnit(type, b.owner, tx(spot), ty(spot), dec);
     if (rally && !isBoat(type)) {
-      if (type === "villager") this.order(u, { k: "move", x: rally.x + 0.5, y: rally.y + 0.5 }, dec);
+      if (!isMilitary(type)) this.order(u, { k: "move", x: rally.x + 0.5, y: rally.y + 0.5, swim: 0 }, dec);
       else {
         const s = spread(w, rally.x, rally.y, 12, domainOf(type))[u.id % 12] ?? spot;
         this.order(u, { k: "guard", x: tx(s), y: ty(s) }, dec);
@@ -1056,6 +1321,7 @@ export class Sim {
 
   private runUnit(u: Unit) {
     const w = this.w;
+    if (u.loot && !u.aboard) homeward(u, this);
     if (u.aboard) {
       const boat = this.units.get(u.aboard);
       if (boat && boat.hp > 0) { u.x = u.px = boat.x; u.y = u.py = boat.y; }
@@ -1078,8 +1344,8 @@ export class Sim {
   private shelter(u: Unit) {
     let best = { x: this.w.starts[u.owner].x + 0.5, y: this.w.starts[u.owner].y + 2.5 }, bd = 1e9;
     for (const b of this.w.buildings) {
-      if (b.owner !== u.owner || b.done < b.need || (b.type !== "keep" && b.type !== "tower")) continue;
-      const d = rectDist(b, u.x, u.y);
+      if (b.owner !== u.owner || b.done < b.need || (b.type !== "keep" && b.type !== "tower" && !HUBS.includes(b.type))) continue;
+      const d = rectDist(b, u.x, u.y) - (b.type === "keep" || b.type === "tower" ? 8 : 0);
       if (d < bd) { bd = d; best = { x: b.x + b.w / 2, y: b.y + b.h + 0.6 }; }
     }
     return best;
@@ -1092,6 +1358,7 @@ export class Sim {
         return;
       case "move": case "retreat": {
         const got = this.go(u, o.x, o.y, 0.3);
+        if (got && u.type === "thief") { u.order = { k: "idle" }; return; }
         if (got) u.order = isMilitary(u.type) ? { k: "guard", x: u.x, y: u.y } : { k: "idle" };
         return;
       }
@@ -1110,6 +1377,7 @@ export class Sim {
         }
         return;
       }
+      case "steal": case "spy": case "sabotage": return runErrand(this, u, o);
       case "ambush": return this.lurk(u, o);
       case "gather": return this.gather(u, o);
       case "fish": return this.fish(u, o);
@@ -1117,16 +1385,19 @@ export class Sim {
         const b = this.building(o.id);
         if (!b || b.hp <= 0) return this.resume(u);
         const max = BUILDINGS[b.type].hp;
-        if (b.done >= b.need && b.hp >= max) return this.finishJob(u, b);
+        if (b.done >= b.need && b.hp >= max && !b.fire) return this.finishJob(u, b);
         const got = this.go(u, b.x + b.w / 2, b.y + b.h / 2, 0.4);
         if (rectDist(b, u.x, u.y) > 1.3) { if (got === 2) this.resume(u); return; }
         u.path = [];
         u.goal = -1;
+        if (b.fire) { b.fire.until -= 3; return; }
+        const rate = workRate(w.players[u.owner].vitals);
         if (b.done < b.need) {
-          b.done = Math.min(b.need, b.done + 1);
-          b.hp = Math.min(max, b.hp + (max * 0.9) / b.need);
+          const before = b.done;
+          b.done = Math.min(b.need, b.done + rate);
+          b.hp = Math.min(max, b.hp + (max * 0.9 * (b.done - before)) / b.need);
           if (b.done >= b.need) this.complete(b);
-        } else b.hp = Math.min(max, b.hp + 6 / TPS);
+        } else b.hp = Math.min(max, b.hp + (3 * rate) / TPS);
         return;
       }
       case "pave": case "lay": return this.work(u, o);
@@ -1148,7 +1419,7 @@ export class Sim {
     const w = this.w;
     if (o.sprung) {
       if (this.fight(u, o.x, o.y, 8)) return;
-      if (this.go(u, o.x, o.y, 0.3) && w.tick - Math.max(o.sprung, u.loud - LOUD_FOR) > ticks(6)) o.sprung = 0;
+      if (this.go(u, o.x, o.y, 0.3) && w.tick - Math.max(o.sprung, u.loud - LOUD_FOR) > ticks(12)) o.sprung = 0;
       return;
     }
     const there = this.go(u, o.x, o.y, 0.3) === 1;
@@ -1156,14 +1427,14 @@ export class Sim {
       const party = w.units.filter((q) => q.owner === u.owner && q.order.k === "ambush" && q.order.group === o.group);
       if (party.filter((q) => q.hidden).length * 2 >= party.length) {
         const spot = w.players[u.owner].spotEvent;
-        const recent = spot.filter((id) => id && w.tick - w.events[id - 1].tick < ticks(90));
+        const recent = spot.filter((id) => id && w.tick - w.events[id - 1].tick < ticks(240));
         w.groups[o.group].set = this.emit("ambush_set", u.owner, u.x, u.y, 2,
           { count: party.length, unit: u.type, place: this.place(u.x, u.y) }, { causes: recent, decs: [u.dec] });
       }
     }
     let prey: Unit | undefined;
     this.near(u.x, u.y, o.r, (t, d) => {
-      if (t.owner === u.owner || isBoat(t.type) || !this.canSee(u.owner, t)) return;
+      if (!this.hostile(u.owner, t) || isBoat(t.type) || !this.canSee(u.owner, t)) return;
       // A lone scout is not worth giving the position away for, unless it is about to trip over them.
       if (t.type === "scout" && d > 1.8) return;
       if (!prey || t.id < prey.id) prey = t;
@@ -1182,7 +1453,7 @@ export class Sim {
       const types: Record<string, number> = {};
       this.near(u.x, u.y, o.r + 4, (t) => { if (t.owner === foe) { n++; types[t.type] = (types[t.type] ?? 0) + 1; } });
       const again = w.events.findLast((e) => e.type === "ambush_sprung" && e.owner === u.owner);
-      if ((n >= 2 || isMilitary(prey.type)) && !(again && w.tick - again.tick < ticks(12))) {
+      if ((n >= 2 || isMilitary(prey.type)) && !(again && w.tick - again.tick < ticks(40))) {
         const spot = w.players[u.owner].spotEvent[foe];
         g.sprung = this.emit("ambush_sprung", u.owner, prey.x, prey.y, 3, { count: party, unit: u.type, prey: types, place: this.place(u.x, u.y) },
           { other: foe, causes: [g.set, spot], decs: [u.dec, prey.dec] });
@@ -1192,10 +1463,10 @@ export class Sim {
   }
 
   private complete(b: Building) {
-    const d = BUILDINGS[b.type];
+    const d = BUILDINGS[b.type], home = b.type === "village" || b.type === "camp";
     const nth = this.w.buildings.filter((q) => q.owner === b.owner && q.type === b.type && q.done >= q.need).length;
-    if (b.type === "farm") { if (nth > 1 && nth % 4 !== 0) return; }
-    this.emit(b.type === "village" ? "founded" : "built", b.owner, b.x + d.w / 2, b.y + d.h / 2, nth === 1 && b.type !== "farm" ? 2 : 1,
+    if ((b.type === "farm" || b.type === "house") && nth > 1 && nth % 5 !== 0) return;
+    this.emit(home ? "founded" : "built", b.owner, b.x + d.w / 2, b.y + d.h / 2, b.type === "keep" ? 3 : nth === 1 && b.type !== "farm" ? 2 : 1,
       { building: b.type, nth, place: this.place(b.x, b.y) }, { decs: [b.dec] });
   }
 
@@ -1228,7 +1499,7 @@ export class Sim {
         const mine = w.traps.filter((t) => t.owner === u.owner && t.event === 0 && o.tiles.includes(t.tile));
         if (mine.length) {
           const under = mine.filter((t) => w.terrain[t.tile] === T.tall || w.terrain[t.tile] === T.forest).length;
-          const spot = w.players[u.owner].spotEvent.filter((id) => id && w.tick - w.events[id - 1].tick < ticks(120));
+          const spot = w.players[u.owner].spotEvent.filter((id) => id && w.tick - w.events[id - 1].tick < ticks(300));
           const id = this.emit("chains_laid", u.owner, u.x, u.y, 2, { count: mine.length, hidden: under, place: this.place(u.x, u.y) },
             { causes: spot, decs: [u.dec] });
           for (const t of mine) t.event = id;
@@ -1239,8 +1510,8 @@ export class Sim {
     const got = this.go(u, tx(i), ty(i), 0.8);
     if (got === 2) { o.left++; return; }
     if (got === 1 && u.cd <= 0) {
-      u.cd = ticks(o.k === "pave" ? 0.8 : 1.8);
-      if (o.k === "pave") w.road[i] = 1;
+      u.cd = ticks(o.k === "pave" ? 2.5 : 6);
+      if (o.k === "pave") { w.road[i] = 1; groundChanged(w); }
       else w.traps.push({ id: w.nextId++, owner: u.owner, tile: i, tick: w.tick, dec: u.dec, event: 0, known: 0 });
       o.left++;
     }
@@ -1251,7 +1522,7 @@ export class Sim {
     if (u.carryRes !== o.res) { u.carryRes = o.res; u.carry = 0; }
     if (o.back || u.carry >= CARRY) {
       o.back = true;
-      const b = this.dropoff(u, ["keep", "village"]);
+      const b = this.dropoff(u, STORES);
       if (!b) { o.back = false; return; }
       this.go(u, b.x + b.w / 2, b.y + b.h / 2, 0.4);
       if (rectDist(b, u.x, u.y) <= 1.15) {
@@ -1269,8 +1540,9 @@ export class Sim {
       const f = this.building(o.farm);
       if (!f || f.hp <= 0) { o.farm = 0; return; }
       if (f.done < f.need) { u.order = { k: "build", id: f.id }; return; }
-      const cx = f.x + 0.6 + (u.id % 5) * 0.2, cy = f.y + 0.6 + (u.id % 3) * 0.35;
-      if (this.go(u, cx, cy, 0.4)) u.carry += GATHER.farm / TPS;
+      // Up and down the rows, a new spot every half minute.
+      const row = Math.floor(w.tick / ticks(30)) + u.id, cx = f.x + 0.6 + ((row * 3) % 5) * 0.45, cy = f.y + 0.6 + (row % 4) * 0.6;
+      if (this.go(u, cx, cy, 0.4)) u.carry += (GATHER.farm * this.yield * workRate(p.vitals)) / TPS;
       return;
     }
     const code = RES_NODE[o.res];
@@ -1281,7 +1553,7 @@ export class Sim {
     }
     const got = this.go(u, tx(o.tile), ty(o.tile), 0.95);
     if (got === 2) { o.tile = -1; return; }
-    if (got === 1) this.harvest(u, o.tile, (o.res === "food" ? GATHER.berries : GATHER[o.res]) / TPS);
+    if (got === 1) this.harvest(u, o.tile, ((o.res === "food" ? GATHER.berries * this.yield : GATHER[o.res]) * workRate(p.vitals)) / TPS);
   }
 
   private harvest(u: Unit, i: number, rate: number) {
@@ -1290,11 +1562,11 @@ export class Sim {
     u.carry += rate;
     if (Math.floor(u.carry) > before && --w.amount[i] === 0) {
       w.node[i] = N.none;
-      if (w.terrain[i] === T.forest) w.terrain[i] = T.grass;
+      if (w.terrain[i] === T.forest) { w.terrain[i] = T.grass; groundChanged(w); }
     }
   }
 
-  private dropoff(u: Unit, types: BuildingType[]) {
+  dropoff(u: Unit, types: BuildingType[]) {
     let best: Building | undefined, bd = 1e9;
     for (const b of this.w.buildings) {
       if (b.owner !== u.owner || b.done < b.need || !types.includes(b.type)) continue;
@@ -1307,7 +1579,7 @@ export class Sim {
   private findNode(u: Unit, o: Extract<Order, { k: "gather" }>, code: number) {
     const w = this.w;
     const hx = o.nx >= 0 ? o.nx : u.x, hy = o.ny >= 0 ? o.ny : u.y;
-    const home = this.dropoff(u, ["keep", "village"]);
+    const home = this.dropoff(u, STORES);
     const busy = new Map<number, number>();
     const farmed = new Set<number>();
     for (const q of w.units) {
@@ -1317,10 +1589,12 @@ export class Sim {
       }
     }
     let best = -1, bd = 1e9;
-    const limit = code === N.wood ? 1 : 3;
-    for (let i = 0; i < w.node.length; i++) {
-      if (w.node[i] !== code || w.vis[u.owner][i] === 0 || (busy.get(i) ?? 0) >= limit) continue;
-      const d = dist(tx(i), ty(i), hx, hy) + (home ? rectDist(home, tx(i), ty(i)) * 0.7 : 0);
+    const limit = code === N.wood ? 1 : 3, vis = w.vis[u.owner];
+    for (const i of this.vein(code)) {
+      if (w.node[i] !== code || vis[i] === 0) continue;
+      const near = dist(tx(i), ty(i), hx, hy);
+      if (near >= bd || (busy.get(i) ?? 0) >= limit) continue;
+      const d = near + (home ? rectDist(home, tx(i), ty(i)) * 0.7 : 0);
       if (d < bd && this.edge(i)) { bd = d; best = i; }
     }
     if (o.res === "food" && (best < 0 || bd > 24)) {
@@ -1366,15 +1640,15 @@ export class Sim {
     if (o.tile < 0 || w.node[o.tile] !== N.fish) {
       if ((w.tick + u.id) % 10 !== 0) return;
       let best = -1, bd = 1e9;
-      for (let i = 0; i < w.node.length; i++) {
-        if (w.node[i] !== N.fish || w.units.some((q) => q.order.k === "fish" && q.order.tile === i && q.id !== u.id)) continue;
+      for (const i of this.vein(N.fish)) {
+        if (w.node[i] !== N.fish || dist(tx(i), ty(i), u.x, u.y) >= bd || w.units.some((q) => q.order.k === "fish" && q.order.tile === i && q.id !== u.id)) continue;
         const d = dist(tx(i), ty(i), u.x, u.y);
         if (d < bd) { bd = d; best = i; }
       }
       o.tile = best;
       return;
     }
-    if (this.go(u, tx(o.tile), ty(o.tile), 0.6)) this.harvest(u, o.tile, GATHER.fish / TPS);
+    if (this.go(u, tx(o.tile), ty(o.tile), 0.6)) this.harvest(u, o.tile, (GATHER.fish * workRate(p.vitals)) / TPS);
   }
 
   private sail(u: Unit, o: Extract<Order, { k: "ferry" }>) {
@@ -1383,7 +1657,7 @@ export class Sim {
     if (o.phase === "load") {
       this.go(u, tx(o.load), ty(o.load), 0.3);
       const waiting = o.expect.some((id) => { const q = this.units.get(id); return q && q.hp > 0 && !q.aboard && q.order.k === "board" && q.order.boat === u.id; });
-      if ((!waiting || w.tick - o.since > ticks(35)) && aboard.length) { o.phase = "sail"; u.path = []; u.goal = -1; }
+      if ((!waiting || w.tick - o.since > ticks(90)) && aboard.length) { o.phase = "sail"; u.path = []; u.goal = -1; }
       else if (!waiting && !aboard.length) u.order = { k: "guard", x: u.x, y: u.y };
       return;
     }
@@ -1397,7 +1671,7 @@ export class Sim {
       q.aboard = 0;
       q.x = q.px = tx(s); q.y = q.py = ty(s);
       const c = camp[i % Math.max(1, camp.length)] ?? s;
-      this.order(q, isMilitary(q.type) ? { k: "attack", x: tx(c), y: ty(c), target: 0, arrived: false } : { k: "move", x: tx(c), y: ty(c) }, u.dec);
+      this.order(q, isMilitary(q.type) ? { k: "attack", x: tx(c), y: ty(c), target: 0, arrived: false, swim: 0 } : { k: "move", x: tx(c), y: ty(c), swim: 0 }, u.dec);
     });
     const count: Record<string, number> = {};
     for (const q of aboard) count[q.type] = (count[q.type] ?? 0) + 1;
@@ -1410,6 +1684,12 @@ export class Sim {
     for (const u of w.units) {
       if (u.aboard || u.hp <= 0 || u.order.k === "gather" || u.order.k === "build") continue;
       const boat = isBoat(u.type), gap = boat ? 1.1 : 0.55;
+      if (w.block[tileOf(u.x, u.y)]) {
+        // Somebody has begun to build right here: walk off the site.
+        const out = spread(w, u.x, u.y, 1, domainOf(u.type))[0];
+        if (out !== undefined) { const d = dist(u.x, u.y, tx(out), ty(out)) || 1, k = Math.min(1, UNITS[u.type].speed / TPS / d); u.x += (tx(out) - u.x) * k; u.y += (ty(out) - u.y) * k; }
+        continue;
+      }
       let ax = 0, ay = 0;
       this.near(u.x, u.y, gap, (t, d) => {
         if (t.id === u.id || isBoat(t.type) !== boat || t.order.k === "gather") return;
@@ -1430,18 +1710,18 @@ export class Sim {
     for (const t of w.traps) {
       const x = tx(t.tile), y = ty(t.tile);
       let foot: Unit | undefined;
-      this.near(x, y, 0.75, (u) => { if (!foot && u.owner !== t.owner && !isBoat(u.type) && u.type !== "scout") foot = u; });
+      this.near(x, y, 0.75, (u) => { if (!foot && this.hostile(t.owner, u) && !isBoat(u.type) && u.type !== "scout") foot = u; });
       if (!foot) continue;
       const first: Unit = foot;
       gone.add(t);
       const caught: Unit[] = [];
-      this.near(x, y, 1.5, (u) => { if (u.owner !== t.owner && !isBoat(u.type) && caught.length < 4) caught.push(u); });
+      this.near(x, y, 1.5, (u) => { if (this.hostile(t.owner, u) && !isBoat(u.type) && caught.length < 4) caught.push(u); });
       const types: Record<string, number> = {};
       const battle = this.clash({ owner: t.owner, id: t.id, dec: t.dec, x, y }, first);
       for (const u of caught) {
         const horse = UNITS[u.type].kind === "cavalry";
         types[u.type] = (types[u.type] ?? 0) + 1;
-        u.stun = Math.max(u.stun, ticks(horse ? 5 : 2));
+        u.stun = Math.max(u.stun, ticks(horse ? 8 : 4));
         u.run = 0;
         u.path = [];
         u.goal = -1;
@@ -1449,7 +1729,7 @@ export class Sim {
         this.hurt(u, horse ? 48 : 12, null, battle, t.owner);
       }
       const last = w.events.findLast((e) => e.type === "chains_sprung" && e.owner === t.owner);
-      if (!last || w.tick - last.tick > ticks(6)) {
+      if (!last || w.tick - last.tick > ticks(20)) {
         const p = w.players[t.owner];
         const id = this.emit("chains_sprung", t.owner, x, y, 3, {
           caught: types, place: this.place(x, y), lead: Math.round((w.tick - t.tick) / TPS), warned: (t.known & (1 << first.owner)) !== 0,
@@ -1462,41 +1742,64 @@ export class Sim {
 
   // ---------------------------------------------------------------- sight
 
-  see() {
-    const w = this.w;
-    for (const v of w.vis) for (let i = 0; i < v.length; i++) if (v[i] === 2) v[i] = 1;
-    const light = (p: number, cx: number, cy: number, r: number) => {
-      const v = w.vis[p];
-      for (const [dx, dy] of circle(r)) {
-        const x = cx + dx, y = cy + dy;
+  /** Refresh what everyone sees. */
+  see() { this.light = daylight(this.w.tick); for (const p of this.w.players) if (p.alive) this.look(p.id); }
+
+  /** Refresh what one player sees, through its own eyes and its allies'. */
+  private look(p: number) {
+    const w = this.w, v = w.vis[p], me = w.players[p];
+    for (let i = 0; i < v.length; i++) if (v[i] === 2) v[i] = 1;
+    const light = (cx: number, cy: number, r: number) => {
+      const c = circle(sightAt(r, this.light));
+      for (let k = 0; k < c.length; k++) {
+        const x = cx + c[k][0], y = cy + c[k][1];
         if (x >= 0 && y >= 0 && x < SIZE && y < SIZE) v[y * SIZE + x] = 2;
       }
     };
     for (const u of w.units) {
-      if (u.aboard) continue;
+      if (u.aboard || !this.allied(p, u.owner)) continue;
       const x = Math.floor(u.x), y = Math.floor(u.y);
-      light(u.owner, x, y, UNITS[u.type].sight + (w.terrain[y * SIZE + x] === T.hill ? 2 : 0));
+      light(x, y, UNITS[u.type].sight + (w.terrain[y * SIZE + x] === T.hill ? 2 : 0));
     }
-    for (const b of w.buildings) light(b.owner, b.x + Math.floor(b.w / 2), b.y + Math.floor(b.h / 2), b.done >= b.need ? BUILDINGS[b.type].sight : 2);
+    for (const b of w.buildings) if (this.allied(p, b.owner)) light(b.x + Math.floor(b.w / 2), b.y + Math.floor(b.h / 2), b.done >= b.need ? BUILDINGS[b.type].sight : 2);
 
     for (const u of w.units) {
+      if (u.owner !== p) {
+        if (this.canSee(p, u)) me.met[u.owner] = w.tick;
+        continue;
+      }
+      if (u.type === "thief") { u.hidden = !u.aboard && u.loud <= w.tick && !this.wet(u) && !this.watched(u); continue; }
       const cover = UNITS[u.type].kind === "foot" && !u.aboard && w.terrain[tileOf(u.x, u.y)] === T.forest && u.still >= HIDE_AFTER && u.loud <= w.tick;
-      u.hidden = cover && !this.noticed(u.owner, u.x, u.y);
+      u.hidden = cover && !this.noticed(p, u.x, u.y);
     }
     for (const t of w.traps) {
+      if (t.owner === p || t.known & (1 << p)) continue;
       const covered = w.terrain[t.tile] === T.tall || w.terrain[t.tile] === T.forest;
-      this.near(tx(t.tile), ty(t.tile), covered ? 4 : 6, (u, d) => {
-        if (u.owner !== t.owner && (!covered || (u.type === "scout" && d <= 4))) t.known |= 1 << u.owner;
+      this.near(tx(t.tile), ty(t.tile), covered ? 4 : 6, (u) => {
+        if (u.owner === p && (!covered || u.type === "scout")) t.known |= 1 << p;
       });
     }
-    for (const p of w.players) if (p.alive) { this.remember(p); this.lookout(p); }
+    this.remember(me);
+    this.lookout(me);
   }
 
   private noticed(owner: number, x: number, y: number) {
     let seen = false;
-    this.near(x, y, 4, (u, d) => { if (u.owner !== owner && (u.type === "scout" || d <= 2)) seen = true; });
+    this.near(x, y, 4, (u, d) => { if (!this.allied(owner, u.owner) && (u.type === "scout" || d <= 2)) seen = true; });
     if (seen) return true;
-    return this.w.buildings.some((b) => b.owner !== owner && b.done >= b.need && rectDist(b, x, y) <= (b.type === "tower" ? 4 : 2));
+    return this.w.buildings.some((b) => !this.allied(owner, b.owner) && b.done >= b.need && rectDist(b, x, y) <= (b.type === "tower" ? 4 : 2));
+  }
+
+  /** Has anybody noticed this thief? Eyes are worth less at night. */
+  private watched(t: Unit) {
+    const dim = 0.6 + 0.4 * this.light;
+    let seen = false;
+    this.near(t.x, t.y, 5, (u, d) => {
+      if (seen || this.allied(t.owner, u.owner) || isBoat(u.type)) return;
+      if (d <= (u.type === "scout" ? 5 : u.type === "villager" ? 1.6 : 2.7) * dim) seen = true;
+    });
+    if (seen) return true;
+    return this.w.buildings.some((b) => (b.type === "tower" || b.type === "keep") && !this.allied(t.owner, b.owner) && b.done >= b.need && rectDist(b, t.x, t.y) <= (b.type === "tower" ? 5 : 2) * dim);
   }
 
   private remember(p: Player) {
@@ -1507,6 +1810,7 @@ export class Sim {
     });
     for (const b of w.buildings) {
       if (b.owner === p.id || !this.sees(p.id, b)) continue;
+      p.met[b.owner] = w.tick;
       const k = p.known.find((q) => q.id === b.id);
       if (k) k.tick = w.tick;
       else p.known.push({ id: b.id, type: b.type, owner: b.owner, x: b.x, y: b.y, tick: w.tick });
@@ -1517,7 +1821,7 @@ export class Sim {
   private lookout(p: Player) {
     const w = this.w;
     for (const foe of w.players) {
-      if (foe.id === p.id || !foe.alive || w.tick - p.spotted[foe.id] < ticks(40)) continue;
+      if (!foe.alive || this.allied(p.id, foe.id) || w.tick - p.spotted[foe.id] < ticks(120)) continue;
       const seen = w.units.filter((u) => u.owner === foe.id && isMilitary(u.type) && this.canSee(p.id, u));
       if (seen.length < 3) continue;
       const lead = seen[0];
@@ -1526,7 +1830,7 @@ export class Sim {
       const count: Record<string, number> = {};
       let x = 0, y = 0;
       for (const u of pack) { count[u.type] = (count[u.type] ?? 0) + 1; x += u.x / pack.length; y += u.y / pack.length; }
-      let by = "keep", bd = 1e9, dec = 0;
+      let by = "camp", bd = 1e9, dec = 0;
       for (const u of w.units) {
         const d = u.owner === p.id ? dist(u.x, u.y, x, y) : 1e9;
         if (d < bd) { bd = d; by = u.type; dec = u.dec; }
@@ -1536,7 +1840,7 @@ export class Sim {
         if (d < bd) { bd = d; by = b.type; dec = b.dec; }
       }
       p.spotted[foe.id] = w.tick;
-      p.spotEvent[foe.id] = this.emit("spotted", p.id, x, y, 2, { count, by, place: this.place(x, y) }, { other: foe.id, decs: [dec, lead.dec] });
+      p.spotEvent[foe.id] = this.emit("spotted", p.id, x, y, pack.length >= 7 ? 2 : 1, { count, by, place: this.place(x, y) }, { other: foe.id, decs: [dec, lead.dec] });
     }
   }
 }

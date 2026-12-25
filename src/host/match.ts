@@ -1,13 +1,14 @@
-import { Bot } from "../agents/bots.ts";
-import { DECISION_TIMEOUT_MS, MAX_DECISIONS, MIN_GAP_MS, SeatError, modelById } from "../agents/catalog.ts";
+import { Bot, type BotMemory } from "../agents/bots.ts";
+import { ALERT_GAP_MS, DECISION_TIMEOUT_MS, GAP_MS, SeatError, maxDecisions, modelById, type ModelEntry } from "../agents/catalog.ts";
 import type { Driver } from "../agents/drivers.ts";
 import { observe, render } from "../agents/observe.ts";
 import { parseReply } from "../agents/parse.ts";
 import { playerSystem, playerTurn } from "../agents/prompt.ts";
-import { TPS } from "../engine/rules.ts";
+import { TPS, ticks } from "../engine/rules.ts";
 import { Sim, createWorld, hashWorld } from "../engine/sim.ts";
-import type { Command, DecisionRecord } from "../engine/types.ts";
-import type { MatchConfig, Wire } from "./protocol.ts";
+import { packWorld, unpackWorld } from "../engine/snapshot.ts";
+import type { Command, DecisionRecord, GameEvent } from "../engine/types.ts";
+import { COUNSEL_MAX, type HostSnapshot, type Jump, type MatchConfig, type Moment, type Wire } from "./protocol.ts";
 
 type Draft = Omit<DecisionRecord, "id" | "player" | "tick">;
 
@@ -17,70 +18,120 @@ export interface HostHooks {
   driver?: (model: string) => Driver;
   /** Keep the report a player was reading, for later questions. */
   saw?: (decision: number, text: string) => void;
+  /** Keep a world to restart from, with the events raised since the one before. */
+  snap?: (s: HostSnapshot, fresh: GameEvent[]) => void;
 }
 
-const BOT_EVERY = 4 * TPS;
+const BOT_EVERY = 6 * TPS;
+/** Five minutes between saved worlds. */
+export const SNAP_EVERY = ticks(300);
+/** Being struck wakes a seat at most this often, or a long battle would eat all its decisions. */
+const ALARM_EVERY = ticks(30);
+/** Decisions a seat may be ahead of its even share before alerts stop waking it. */
+const AHEAD = 12;
 
 /**
  * Runs one match: owns the authoritative world, lets bots and models act on it, and writes every
  * decision to a log. It knows nothing about where it runs; a Durable Object or a browser tab
- * calls advanceTo() with the tick the wall clock has reached.
+ * calls advanceTo() with the tick the wall clock has reached. Nothing here waits for a viewer or
+ * for a person holding a seat.
  */
 export class MatchHost {
   readonly config: MatchConfig;
-  readonly sim: Sim;
+  sim: Sim;
   readonly log: DecisionRecord[] = [];
+  /** The latest saved world. */
+  latest: HostSnapshot | null = null;
   private hooks: HostHooks;
   private bots: (Bot | null)[];
-  private last: { tick: number; results: string[]; intent: string; notes: string; idle: number }[];
+  private last: { tick: number; results: string[]; intent: string; notes: string; calls: number }[];
   private thinking = new Set<number>();
   private stopper = new AbortController();
   private running = false;
+  /** Per seat: how urgently it should look again, and how to cut its rest short. */
+  private calls: { urgent: 0 | 1 | 2; wake: (() => void) | null; alarm: number }[];
+  private heard = 0;
 
   constructor(config: MatchConfig, hooks: HostHooks) {
     this.config = config;
     this.hooks = hooks;
     this.sim = new Sim(createWorld(config.setup));
     this.bots = config.seats.map((s) => (s.kind === "bot" ? new Bot(s.persona) : null));
-    this.last = config.seats.map(() => ({ tick: 0, results: [], intent: "", notes: "", idle: 0 }));
+    this.last = config.seats.map(() => ({ tick: 0, results: [], intent: "", notes: "", calls: 0 }));
+    this.calls = config.seats.map(() => ({ urgent: 0, wake: null, alarm: -9999 }));
   }
 
   get tick() { return this.sim.w.tick; }
   get over() { return this.sim.w.over !== null; }
 
   /** Rebuild from a saved log, for example after the server restarted mid-match. */
-  restore(log: DecisionRecord[], tick: number) {
+  restore(log: DecisionRecord[], tick: number, from?: { snapshot: HostSnapshot; events: GameEvent[] } | null) {
     let i = 0;
+    if (from) {
+      this.sim = new Sim(unpackWorld(from.snapshot, from.events));
+      this.latest = from.snapshot;
+      this.bots = this.config.seats.map((s, p) => (s.kind === "bot" ? new Bot(s.persona, from.snapshot.minds[p] ?? undefined) : null));
+      while (i < log.length && i < from.snapshot.applied) this.recall(log[i++]);
+    }
     while (this.tick < tick && !this.over) {
       while (i < log.length && log[i].tick <= this.tick) this.replay(log[i++]);
       this.sim.tick();
     }
     while (i < log.length) this.replay(log[i++]);
+    this.heard = this.sim.w.events.length;
   }
 
-  private replay(d: DecisionRecord) {
+  private recall(d: DecisionRecord) {
     this.log.push(d);
+    if (d.by) return;
     const l = this.last[d.player];
-    l.results = this.sim.apply(d);
     l.tick = d.seen;
+    l.intent = d.intent;
+    l.calls++;
     if (d.notes) l.notes = d.notes;
   }
 
-  hello(seat: number): Wire {
-    return { t: "hello", config: this.config, log: this.log, tick: this.tick, over: this.over, seat };
+  private replay(d: DecisionRecord) {
+    this.recall(d);
+    const said = this.sim.apply(d);
+    if (!d.by) this.last[d.player].results = said;
+  }
+
+  /** `mine` lists the model seats the listener commands, `have` how many decisions it already holds. */
+  hello(seat: number, mine: number[] = [], have = 0): Wire {
+    return {
+      t: "hello", config: this.config, log: have ? this.log.slice(have) : this.log, tick: this.tick, over: this.over, seat, mine,
+      ...(this.latest && !have ? { from: this.jump(this.latest) } : {}),
+    };
+  }
+
+  /** A saved world as a spectator receives it. `known` is how many events they have. */
+  jump({ tick, events, applied, world }: Moment, known = 0): Jump {
+    return { snapshot: { tick, events, applied, world }, events: this.sim.w.events.slice(known, events) };
+  }
+
+  snapshot(): HostSnapshot {
+    return { ...packWorld(this.sim.w), applied: this.log.length, minds: this.bots.map((b) => (b ? (JSON.parse(JSON.stringify(b.memory)) as BotMemory) : null)) };
   }
 
   /** Bring the world up to a tick. Work per call is capped so a late call cannot stall the host. */
   advanceTo(tick: number, cap = 400) {
-    const w = this.sim.w;
+    const w = this.sim.w, until = performance.now() + (cap === Infinity ? Infinity : 2000);
     let n = 0;
-    while (w.tick < tick && !w.over && n++ < cap) {
+    while (w.tick < tick && !w.over && n < cap && (n % 50 || performance.now() < until)) {
+      n++;
       this.bots.forEach((bot, p) => {
-        if (bot && w.players[p].alive && w.tick % BOT_EVERY === (p * TPS) % BOT_EVERY) this.runBot(bot, p);
+        if (bot && w.players[p].alive && w.tick % BOT_EVERY === (p * BOT_EVERY) >> 2) this.runBot(bot, p);
       });
       this.sim.tick();
+      if (w.tick % SNAP_EVERY === 0 && !w.over) {
+        const s = this.snapshot();
+        this.hooks.snap?.(s, w.events.slice(this.latest?.events ?? 0));
+        this.latest = s;
+      }
     }
     if (n) {
+      this.listen();
       this.hooks.send({
         t: "clock", tick: w.tick, thinking: [...this.thinking], over: this.over,
         ...(w.tick % 50 < n ? { hash: hashWorld(w) } : {}),
@@ -92,7 +143,7 @@ export class MatchHost {
   private runBot(bot: Bot, p: number) {
     const l = this.last[p];
     const d = bot.decide(observe(this.sim, p, l.tick, l.results));
-    // A bot thinks every four seconds; only moments when it did or changed something go on record.
+    // A bot thinks every six seconds; only moments when it did or changed something go on record.
     if (!d.commands.length && d.intent === l.intent) { l.tick = this.tick; l.results = []; return; }
     this.submit(p, { seen: this.tick, latencyMs: 0, intent: d.intent, expect: d.expect, thoughts: d.thoughts, commands: d.commands });
   }
@@ -100,17 +151,72 @@ export class MatchHost {
   submit(p: number, d: Draft): DecisionRecord {
     const rec: DecisionRecord = { id: this.log.length + 1, player: p, tick: this.tick, ...d };
     this.log.push(rec);
-    const l = this.last[p];
-    l.results = this.sim.apply(rec);
-    l.tick = d.seen;
-    l.intent = d.intent;
+    const said = this.sim.apply(rec);
+    if (!rec.by) {
+      const l = this.last[p];
+      l.results = said;
+      l.tick = d.seen;
+      l.intent = d.intent;
+      l.calls++;
+    }
     this.hooks.send({ t: "decision", d: rec });
     return rec;
   }
 
   human(p: number, commands: Command[]) {
-    if (this.over || !this.sim.w.players[p]?.alive || this.log.length > 6000) return;
+    if (this.over || !this.sim.w.players[p]?.alive || this.last[p].calls > 12_000) return;
     this.submit(p, { seen: this.tick, latencyMs: 0, intent: "", expect: "", thoughts: "", commands });
+  }
+
+  /** Advice from the person who seated a model. It goes on record, and the seat looks up at once. */
+  counsel(p: number, said: string): boolean {
+    const text = said.replace(/\s+/g, " ").trim().slice(0, COUNSEL_MAX);
+    if (!text || this.over || this.config.seats[p]?.kind !== "model" || !this.sim.w.players[p].alive) return false;
+    this.submit(p, { by: "commander", seen: this.tick, latencyMs: 0, intent: "", expect: "", thoughts: "", commands: [{ do: "counsel", text }] });
+    this.alert(p, 2);
+    return true;
+  }
+
+  // ---- attention
+
+  private alert(p: number, urgent: 1 | 2) {
+    const c = this.calls[p];
+    if (urgent > c.urgent) c.urgent = urgent;
+    c.wake?.();
+  }
+
+  /** Wake the model seats that something has just happened to. */
+  private listen() {
+    const w = this.sim.w;
+    for (let i = this.heard; i < w.events.length; i++) {
+      const e = w.events[i];
+      const to = e.type === "plan_fired" ? e.owner : ["say", "offer", "declined", "pact", "pact_broken", "trade", "tribute", "caught"].includes(e.type) || (e.type === "theft" && !e.data.home) ? e.other : -1;
+      if (to >= 0 && this.config.seats[to].kind === "model") this.alert(to, 1);
+    }
+    this.heard = w.events.length;
+    this.calls.forEach((c, p) => {
+      if (this.config.seats[p].kind !== "model" || w.players[p].hurt < w.tick - 10 || w.tick - c.alarm < ALARM_EVERY) return;
+      c.alarm = w.tick;
+      this.alert(p, 1);
+    });
+  }
+
+  /** Rest between two looks at the world, cut short when something needs an answer. */
+  private async rest(p: number, entry: ModelEntry, spent: number, atLeast: number) {
+    const c = this.calls[p], gap = entry.gapMs ?? GAP_MS, minutes = this.config.setup.timeLimit / 60;
+    // Alerts spend decisions early; the seat makes up for it in quiet times, so it never runs dry.
+    const ahead = this.last[p].calls - (this.tick / TPS) * (1000 / gap), allowed = Math.min(AHEAD, (minutes - this.tick / TPS / 60) * (60_000 / gap) * 0.25);
+    const slow = gap * (ahead > 0 ? 1 + Math.min(1, ahead / AHEAD) : 1), t0 = Date.now() - spent;
+    for (;;) {
+      const due = c.urgent === 2 ? 0 : c.urgent === 1 && ahead < allowed ? Math.min(ALERT_GAP_MS, slow) : slow;
+      const wait = Math.max(due - (Date.now() - t0), atLeast - (Date.now() - t0 - spent), 0);
+      if (wait <= 0 || this.over || this.stopper.signal.aborted) break;
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await new Promise<void>((r) => { c.wake = r; timer = setTimeout(r, wait); });
+      clearTimeout(timer);
+      c.wake = null;
+    }
+    c.urgent = 0;
   }
 
   /** Start the think loops of every model seat. Safe to call again after a restore. */
@@ -120,10 +226,10 @@ export class MatchHost {
     this.config.seats.forEach((s, p) => { if (s.kind === "model") void this.play(p, s.model, s.effort); });
   }
 
-  stop() { this.stopper.abort(); }
+  stop() { this.stopper.abort(); this.calls.forEach((c) => c.wake?.()); }
 
   private async play(p: number, model: string, effort: "low" | "medium" | "high") {
-    const w = this.sim.w, l = this.last[p];
+    const l = this.last[p], w = this.sim.w;
     const entry = modelById(model);
     const system = playerSystem(w.players[p].name);
     let driver: Driver;
@@ -135,10 +241,11 @@ export class MatchHost {
       this.submit(p, { seen: this.tick, latencyMs: 0, intent: "", expect: "", thoughts: "", commands: [], error: e instanceof SeatError ? e.message : "The seat could not be started" });
       return;
     }
-    let calls = this.log.filter((d) => d.player === p).length;
-    while (!this.over && w.players[p].alive && calls++ < MAX_DECISIONS && !this.stopper.signal.aborted) {
+    const ceiling = maxDecisions(this.config.setup.timeLimit / 60, entry);
+    while (!this.over && w.players[p].alive && l.calls < ceiling && !this.stopper.signal.aborted) {
       const seen = this.tick, t0 = Date.now();
       const text = render(observe(this.sim, p, l.tick, l.results));
+      this.calls[p].urgent = 0;
       this.thinking.add(p);
       const draft: Draft = { seen, latencyMs: 0, intent: "", expect: "", thoughts: "", commands: [] };
       let final = false;
@@ -152,6 +259,7 @@ export class MatchHost {
         draft.tokensOut = r.tokensOut;
         const a = parseReply(r.text);
         Object.assign(draft, { intent: a.intent, expect: a.expect, thoughts: a.reasoning, commands: a.commands, notes: a.notes });
+        if (a.reply && w.players[p].counsel.some((c) => !c.done && c.tick <= seen)) draft.commands = [{ do: "reply", text: a.reply }, ...a.commands];
         if (r.thinking) draft.thinking = r.thinking.slice(0, 6000);
         l.notes = a.notes || l.notes;
         rejected = a.rejected;
@@ -171,8 +279,7 @@ export class MatchHost {
       l.results = [...l.results, ...rejected];
       this.hooks.saw?.(rec.id, text);
       if (final) return;
-      const wait = Math.max((entry!.gapMs ?? MIN_GAP_MS) - draft.latencyMs, failures ? Math.min(45_000, 3000 * 2 ** failures) : 250);
-      await new Promise((r) => setTimeout(r, wait));
+      await this.rest(p, entry!, draft.latencyMs, failures ? Math.min(60_000, 3000 * 2 ** failures) : 250);
     }
   }
 }

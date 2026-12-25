@@ -28,7 +28,7 @@ export function aftermath(events: GameEvent[], decision: number, max = 12): Game
   return out;
 }
 
-export type Verdict = "foresight" | "reaction" | "unplanned" | "misread" | "blind";
+export type Verdict = "foresight" | "reaction" | "unplanned" | "misread" | "blind" | "betrayal" | "gamble";
 
 export const VERDICTS: Record<Verdict, string> = {
   foresight: "Foresight",
@@ -36,6 +36,8 @@ export const VERDICTS: Record<Verdict, string> = {
   unplanned: "Luck",
   misread: "Flawed call",
   blind: "Caught blind",
+  betrayal: "Betrayal",
+  gamble: "Gamble",
 };
 
 export interface Credit { player: number; verdict: Verdict; text: string; decision: number }
@@ -87,6 +89,8 @@ export function judge(e: GameEvent, events: GameEvent[], log: Map<number, Decisi
         const trap = causes.find((c) => c.owner === side && (c.type === "ambush_sprung" || c.type === "chains_sprung"));
         const march = ds.find((d) => d.commands.some((c) => c.do === "attack" || c.do === "ferry"));
         const won = e.owner === side, lost = e.owner >= 0 && !won;
+        const swam = causes.find((c) => c.owner === side && c.type === "crossing");
+        if (swam && (won || lost)) add(side, "gamble", won ? "Swam to get here, and it paid." : "Swam to get here, arrived weakened, and lost.", swam.decs[0] ?? 0);
         if (won && trap) add(side, "foresight", "The trap did the work. It was set before the enemy came.", trap.decs[0] ?? 0);
         else if (won && march) add(side, march.tick < e.data.start - 3 * TPS ? "foresight" : "reaction", march.tick < e.data.start - 3 * TPS ? `Chose this fight ${secs(e.data.start - march.tick)} seconds before contact.${quote(march.expect)}` : "Answered an attack with an attack.", march.id);
         else if (won) add(side, "unplanned", "Its soldiers were standing guard and fought without being told to.");
@@ -95,7 +99,34 @@ export function judge(e: GameEvent, events: GameEvent[], log: Map<number, Decisi
       }
       break;
     }
-    case "razed": case "raid": case "charge": case "landed": case "fallen":
+    case "pact_broken": {
+      const plan = theirs?.commands.length ? theirs : undefined;
+      if (e.data.grounds) add(e.owner, "reaction", "It had been wronged while the pact stood, so the word was already broken.");
+      else add(e.owner, "betrayal", `Walked out ${Math.max(1, Math.round(e.data.early / 60))} minutes early${e.data.close ? ` with ${e.data.close} soldiers already at the border` : ""}.${quote(mine?.expect ?? "")}`);
+      if (!e.data.grounds) add(e.other, e.data.guard >= 6 ? "foresight" : "blind", e.data.guard >= 6 ? `Never took the promise at its word: ${e.data.guard} soldiers were standing at home.` : `Trusted the pact. ${e.data.guard || "No"} soldiers were at home.`, plan?.id ?? 0);
+      break;
+    }
+    case "theft":
+      if (e.data.home) break;
+      add(e.owner, "foresight", `Sent them ${lead(mine)} seconds earlier${causes.some((c) => c.type === "spied") ? ", knowing from a spy what was in the stores" : ""}.${quote(mine?.expect ?? "")}`);
+      add(e.other, "blind", e.data.seen ? "Somebody saw them, but no soldier stood close enough to stop it." : "Nobody was near enough to notice. Soldiers see a thief within 3 tiles, scouts and towers within 5, and less at night.");
+      if (e.data.pact) add(e.owner, "betrayal", "Did it while a pact stood, and was seen.");
+      break;
+    case "caught":
+      add(e.owner, "unplanned", "Its people were close enough to notice, and struck.");
+      add(e.other, "misread", `Sent a thief where somebody was watching.${quote(theirs?.expect ?? "")}`);
+      break;
+    case "crossing":
+      add(e.owner, "gamble", `Chose the water over the long way round ${lead(mine)} seconds earlier.${quote(mine?.expect ?? "")}`);
+      break;
+    case "drowned": {
+      const lost = Object.values(e.data.count as Record<string, number>).reduce((a, b) => a + b, 0);
+      const paid = events.filter((x) => x.id > e.id && x.owner === e.owner && x.tick - e.tick < 420 * TPS && x.causes.some((c) => e.causes.includes(c)) && ["razed", "looted", "theft", "battle_end", "raid"].includes(x.type));
+      add(e.owner, paid.length ? "gamble" : "misread", `Lost ${lost} of ${e.data.of} to the water. ${paid.length ? "What the rest did on the far bank may have been worth it." : "Nothing gained on the far bank yet."}`);
+      break;
+    }
+    case "hunger": add(e.owner, "misread", "Let the stores run dry. Every person eats, and soldiers eat more."); break;
+    case "razed": case "raid": case "looted": case "sabotage": case "spied": case "charge": case "landed": case "fallen":
       if (mine) add(e.owner, lead(mine) >= 8 ? "foresight" : "reaction", `Gave the order ${lead(mine)} seconds earlier.${quote(mine.expect)}`);
       break;
     case "research": case "built": case "founded": case "launched": case "ambush_set": case "chains_laid": {
@@ -105,6 +136,7 @@ export function judge(e: GameEvent, events: GameEvent[], log: Map<number, Decisi
       break;
     }
     case "battle":
+      if (e.data.betrayal) add(e.data.by, "betrayal", "Struck soon after walking out of a pact.");
       for (const d of [mine, theirs]) {
         const attack = d?.commands.some((c) => c.do === "attack" || c.do === "ferry");
         if (d && attack) add(d.player, d.tick < e.tick - 3 * TPS ? "foresight" : "reaction", `Ordered this attack ${lead(d)} seconds earlier.${quote(d.expect)}`, d.id);

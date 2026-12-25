@@ -22,20 +22,29 @@ export const usePath = () => useSyncExternalStore((f) => { watchers.add(f); retu
 // ---- the match running in this tab
 let current: MatchStore | null = null;
 export const localMatch = () => current;
-export function startLocal(config: MatchConfig, warm = 0) { current = new MatchStore(new LocalFeed(config, warm)); return current; }
+function run(feed: LocalFeed) {
+  if (current?.feed instanceof LocalFeed) current.feed.dispose();
+  return (current = new MatchStore(feed));
+}
+/** `warm` ticks are played through quickly before the match goes on in real time. */
+export function startLocal(config: MatchConfig, warm = 0) { return run(new LocalFeed(config, warm)); }
 /** Carry the match in this tab across a reload of the page. */
 export const saveLocal = (): Saved | null => (current?.feed instanceof LocalFeed && !current.over ? current.feed.saved : null);
-export function resumeLocal(saved: Saved | null | undefined) { if (saved?.config && Array.isArray(saved.log)) current = new MatchStore(new LocalFeed(saved.config, 0, saved)); }
+export function resumeLocal(saved: Saved | null | undefined) {
+  if (!saved?.config || !Array.isArray(saved.log)) return;
+  // A match kept by an older version of the page may not fit this one.
+  try { run(new LocalFeed(saved.config, 0, saved)); } catch { current = null; }
+}
 
-/** The exhibition on the front page: house bots, a different field every visit. */
+/** The exhibition on the front page: house bots, a different field every visit, already half an hour in. */
 export function exhibition(): MatchStore {
   const seed = 1 + Math.floor(Math.random() * 9000), order = ["warden", "lancer", "steward", "corsair"] as const;
   const names = { warden: "The Warden", lancer: "The Lancer", steward: "The Steward", corsair: "The Corsair" };
   const seats = order.map((_, i) => order[(i + seed) % 4]);
   return startLocal({
     id: "local", createdAt: Date.now(), seats: seats.map((persona) => ({ kind: "bot", persona }) as SeatConfig),
-    setup: { seed, map: (["riverlands", "lakeland", "highlands"] as const)[seed % 3], timeLimit: 720, seats: seats.map((s) => ({ name: names[s] })) },
-  }, 5 * (250 + (seed % 60)));
+    setup: { seed, map: (["riverlands", "lakeland", "highlands"] as const)[seed % 3], timeLimit: 3600, seats: seats.map((s) => ({ name: names[s] })) },
+  }, 5 * 60 * (25 + (seed % 11)));
 }
 
 // ---- the server
@@ -48,10 +57,22 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 export interface Roster { models: (ModelEntry & { ready: boolean })[]; locked: boolean; passcodeSet: boolean }
 export const roster = () => call<Roster>("/api/models");
 export const matches = () => call<{ live: MatchSummary[]; past: MatchSummary[] }>("/api/matches");
-export const create = (body: unknown) => call<{ id: string; keys: string[] }>("/api/matches", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+/**
+ * Start a match on the server. `keys` holds one key per seat, in seat order, empty for house bots.
+ * `mine` are the ones this browser uses: the first human seat and every model seat, to counsel them.
+ * `invites` are the other human seats, one to send to each friend.
+ */
+export async function create(body: { seats: { kind: string }[] } & Record<string, unknown>) {
+  const r = await call<{ id: string; keys: string[] }>("/api/matches", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
+  const of = (kind: string) => r.keys.filter((k, i) => k && body.seats[i]?.kind === kind), [me, ...invites] = of("human");
+  return { ...r, mine: [...(me ? [me] : []), ...of("model")], invites };
+}
 
 /** Seat keys for matches this browser started or was invited to. */
 export const keep = {
   get: (id: string): string[] => { try { return JSON.parse(sessionStorage.getItem(`seats:${id}`) ?? "[]") as string[]; } catch { return []; } },
   set: (id: string, keys: string[]) => { try { sessionStorage.setItem(`seats:${id}`, JSON.stringify(keys)); } catch { /* private mode */ } },
+  /** Seat keys meant for friends, kept apart so that none of the viewer's own can end up in a link. */
+  invites: (id: string): string[] => { try { return JSON.parse(sessionStorage.getItem(`invites:${id}`) ?? "[]") as string[]; } catch { return []; } },
+  setInvites: (id: string, keys: string[]) => { try { sessionStorage.setItem(`invites:${id}`, JSON.stringify(keys)); } catch { /* private mode */ } },
 };

@@ -22,11 +22,15 @@ const noise = (x: number, y: number, s: number) => {
 };
 
 const M = SIZE - 1;
+const HALF = SIZE / 2;
+/** Distances below are written for a 160 tile map and scale with it. */
+const K = SIZE / 160;
 /** Rotate a tile a quarter turn about the map center. */
 export const rot = (x: number, y: number, n: number): [number, number] => {
   for (let i = 0; i < n; i++) [x, y] = [M - y, x];
   return [x, y];
 };
+const dist = (ax: number, ay: number, bx: number, by: number) => Math.sqrt((ax - bx) * (ax - bx) + (ay - by) * (ay - by));
 
 /** Symmetric fractal noise around 0.5. */
 const field = (x: number, y: number, scale: number, s: number) => {
@@ -46,61 +50,142 @@ export interface GeneratedMap {
   places: Place[];
 }
 
-const START = { x: 11, y: 12 };
+const START = { x: Math.round(33 * K), y: Math.round(35 * K) };
+/** Ground around a start that is always open and always the same. */
+const HOME = 11;
 
 export function generateMap(seed: number, kind: MapKind): GeneratedMap {
   for (let attempt = 0; attempt < 40; attempt++) {
     const map = tryGenerate(seed + attempt * 7919, kind);
-    if (connected(map)) return map;
+    if (map) return map;
   }
   throw new Error(`No connected map for seed ${seed}`);
 }
 
-function tryGenerate(seed: number, kind: MapKind): GeneratedMap {
+/** Deposits beyond the home ground: how far from the start, how many tiles, how rich. */
+const SITES: { of: "iron" | "stone" | "berries" | "gold"; n: number; rich: number; near: number; far: number }[] = [
+  { of: "berries", n: 4, rich: 1.5, near: 15, far: 24 },
+  { of: "stone", n: 4, rich: 3, near: 17, far: 27 },
+  { of: "iron", n: 4, rich: 3, near: 18, far: 29 },
+  { of: "gold", n: 2, rich: 3, near: 24, far: 36 },
+  { of: "berries", n: 4, rich: 2, near: 28, far: 42 },
+  { of: "iron", n: 5, rich: 5, near: 32, far: 48 },
+  { of: "stone", n: 5, rich: 5, near: 32, far: 48 },
+];
+
+function tryGenerate(seed: number, kind: MapKind): GeneratedMap | null {
   const s = (seed % 100003) + 11;
   const terrain = new Uint8Array(SIZE * SIZE);
   const node = new Uint8Array(SIZE * SIZE);
   const amount = new Uint16Array(SIZE * SIZE);
   const c = M / 2;
   const at = (x: number, y: number) => y * SIZE + x;
+  const pick = (k: number) => hash(k, 31 - k, s + 1200);
 
-  const lakeR = kind === "lakeland" ? 13 : kind === "highlands" ? 6.5 : 9.5;
-  const isleR = kind === "highlands" ? 0 : kind === "lakeland" ? 4.6 : 3.6;
-  const hillT = kind === "highlands" ? 0.57 : 0.68;
-  const mountT = kind === "highlands" ? 0.7 : 0.82;
+  // Everything is drawn in one quadrant and stamped into all four.
+  const stamp = (x: number, y: number, fn: (i: number) => void) => {
+    if (x < 0 || y < 0 || x >= SIZE || y >= SIZE) return;
+    for (let r = 0; r < 4; r++) {
+      const [px, py] = rot(x, y, r);
+      fn(at(px, py));
+    }
+  };
 
-  for (let y = 0; y < SIZE; y++) {
-    for (let x = 0; x < SIZE; x++) {
-      const dx = x - c, dy = y - c;
-      const d = Math.sqrt(dx * dx + dy * dy);
-      const wob = (field(x, y, 9, s + 100) - 0.5) * 7;
+  const hillT = kind === "highlands" ? 0.61 : 0.69;
+  const lakeR = (kind === "lakeland" ? 25 : kind === "highlands" ? 9 : 15) * K;
+  const isleR = (kind === "lakeland" ? 9 : kind === "highlands" ? 0 : 5.5) * K;
+
+  // Smaller lakes: a blob or two in every quarter, away from the starts and the central water.
+  const lakes: { x: number; y: number; r: number }[] = [];
+  for (let k = 0; k < 40 && lakes.length < (kind === "lakeland" ? 3 : 1); k++) {
+    const x = Math.floor(8 * K + pick(k) * (HALF - 14 * K)), y = Math.floor(8 * K + pick(k + 50) * (HALF - 14 * K));
+    const r = (5 + pick(k + 90) * (kind === "lakeland" ? 6 : 4)) * K;
+    if (dist(x, y, START.x, START.y) < r + 17 || dist(x, y, c, c) < lakeR + r + 14 * K) continue;
+    if (lakes.some((l) => dist(x, y, l.x, l.y) < l.r + r + 9)) continue;
+    lakes.push({ x, y, r });
+  }
+
+  /** Below zero on the water: a long body with two uneven bays, its bank pushed in and out by the land. */
+  const shore = (l: { x: number; y: number; r: number }, x: number, y: number) => {
+    const turn = noise(l.x, l.y, s + 160) * Math.PI * 2;
+    const px = x + (field(x, y, 9, s + 150) - 0.5) * 11, py = y + (field(x, y, 9, s + 155) - 0.5) * 11;
+    const bay = (a: number, out: number, r: number) => dist(px, py, l.x + Math.cos(turn + a) * l.r * out, l.y + Math.sin(turn + a) * l.r * out) - l.r * r;
+    return Math.min(bay(0, 0.15, 0.78), bay(0.3, 0.8, 0.58), bay(2.7, 0.72, 0.5));
+  };
+
+  for (let y = 0; y < HALF; y++) {
+    for (let x = 0; x < HALF; x++) {
+      const d = dist(x, y, c, c);
       let t: number = T.grass;
-      const h = field(x, y, 12, s + 200);
-      const f = field(x, y, 8, s + 300);
-      const g = field(x, y, 7, s + 400);
-      if (h > mountT) t = T.mountain;
+      const h = field(x, y, 21, s + 200), f = field(x, y, 14, s + 300), g = field(x, y, 11, s + 400);
+      if (h > hillT + 0.13) t = T.mountain;
       else if (h > hillT) t = T.hill;
-      else if (f > 0.6) t = T.forest;
-      else if (g > 0.6) t = T.tall;
-      if (d < lakeR + wob) t = d < isleR + wob * 0.35 ? (g > 0.55 ? T.forest : T.grass) : T.water;
-      terrain[at(x, y)] = t;
+      else if (f > 0.585) t = T.forest;
+      else if (g > 0.595) t = T.tall;
+      const wob = (field(x, y, 13, s + 100) - 0.5) * 13 * K;
+      if (d < lakeR + wob) t = d < isleR + wob * 0.3 ? (g > 0.55 ? T.forest : T.grass) : T.water;
+      if (lakes.some((l) => shore(l, x, y) < 0)) t = T.water;
+      stamp(x, y, (i) => { terrain[i] = t; });
     }
   }
 
-  // Rivers run from the lake to the middle of each edge, with two fords a side.
-  if (kind === "riverlands") {
-    let x = c;
-    const fordA = 5 + Math.floor(hash(1, 1, s) * 3), fordB = 14 + Math.floor(hash(2, 2, s) * 3);
-    for (let y = Math.floor(c); y >= 0; y--) {
-      x = c + (noise(y / 7, 3.3, s + 500) - 0.5) * 9 * Math.min(1, (c - y) / 14);
-      const ford = (y >= fordA && y <= fordA + 1) || (y >= fordB && y <= fordB + 1);
-      for (let o = -1; o <= 1; o++) {
-        const tx = Math.round(x + o);
-        for (let r = 0; r < 4; r++) {
-          const [px, py] = rot(tx, y, r);
-          const i = at(px, py);
-          if (terrain[i] !== T.water) terrain[i] = ford ? T.ford : T.water;
+  // Mountain ranges with passes. In the highlands they stand between neighbours; elsewhere one
+  // shorter range crosses each quarter.
+  const range = (x0: number, y0: number, x1: number, y1: number, thick: number, passes: number[], k: number) => {
+    const len = dist(x0, y0, x1, y1), steps = Math.ceil(len * 2);
+    for (let q = 0; q <= steps; q++) {
+      const f = q / steps, bend = (noise(f * 5, k, s + 600) - 0.5) * 14 * K;
+      const cx = x0 + (x1 - x0) * f - ((y1 - y0) / len) * bend, cy = y0 + (y1 - y0) * f + ((x1 - x0) / len) * bend;
+      const gap = passes.some((p) => Math.abs(f - p) * len < 3.4);
+      const r = thick * (0.7 + 0.6 * noise(f * 9, k + 4, s + 610));
+      for (let dy = -Math.ceil(r) - 2; dy <= r + 2; dy++) {
+        for (let dx = -Math.ceil(r) - 2; dx <= r + 2; dx++) {
+          const dd = Math.sqrt(dx * dx + dy * dy);
+          if (dd > r + 1.6) continue;
+          stamp(Math.round(cx + dx), Math.round(cy + dy), (i) => {
+            if (terrain[i] === T.water) return;
+            if (gap) { if (dd <= r) terrain[i] = T.hill; } else if (dd <= r) terrain[i] = T.mountain;
+            else if (terrain[i] !== T.mountain) terrain[i] = T.hill;
+          });
         }
+      }
+    }
+  };
+  if (kind === "highlands") range(c, 3, c, HALF - 13 * K, 3 * K, [0.16 + pick(3) * 0.1, 0.55 + pick(4) * 0.1, 0.88], 1);
+  const slant = pick(6) > 0.5;
+  range(...(slant ? [58, 20, 66, 52] : [20, 60, 54, 66]).map((v) => v * K) as [number, number, number, number], 2.4 * K, [0.3 + pick(7) * 0.4], 2);
+
+  // Rivers run from the central water to the middle of each edge and part the neighbours. A lakeland
+  // river can be waded only near the edge of the map. In the riverlands there are two, side by side,
+  // one with its ford far out and the other with its ford far in: the dry way winds, the straight
+  // way is wet, and the ground between belongs to whoever takes it.
+  if (kind !== "highlands") {
+    const out = 6 + pick(10) * 4, inn = c / K - lakeR / K - 12 + pick(12) * 5;
+    const arms: [number, number][] = kind === "riverlands" ? [[-10, out], [10, inn]] : [[0, out]];
+    for (const [off, at0] of arms) {
+      const ford = Math.floor(at0 * K);
+      let last = c;
+      for (let y = Math.floor(c); y >= 0; y--) {
+        const swing = Math.min(1, (c - y) / (24 * K)) * Math.min(1, (y + 6) / 12);
+        const x = c + off * K * Math.min(1, (c - y) / (30 * K)) + ((noise(y / 13, 3.3, s + 500) - 0.5) * 26 * K + (noise(y / 5, 8.1, s + 510) - 0.5) * 5) * swing;
+        // As wide where it bends as where it runs straight.
+        const from = Math.round(Math.min(x, last)) - 1, to = Math.round(Math.max(x, last)) + 1, wade = y >= ford && y <= ford + 2;
+        last = x;
+        for (let px = from; px <= to; px++) for (let py = y; py <= y + 2; py++) {
+          stamp(px, py, (i) => { if (wade ? py === y || terrain[i] !== T.water : terrain[i] !== T.ford) terrain[i] = wade ? T.ford : T.water; });
+        }
+      }
+    }
+  }
+  // A stream from the first small lake to the nearest map edge.
+  if (kind === "riverlands" && lakes[0]) {
+    const l = lakes[0], down = l.x < l.y, stop = down ? l.x : l.y;
+    for (let k = stop; k >= 0; k--) {
+      const side = (down ? l.y : l.x) + (noise(k / 6, 1.7, s + 540) - 0.5) * 9 * Math.min(1, (stop - k) / 8);
+      const ford = k === Math.floor(stop * 0.4) || k === Math.floor(stop * 0.4) + 1;
+      for (let o = 0; o <= 1; o++) {
+        const p = Math.round(side + o), [x, y] = down ? [k, p] : [p, k];
+        stamp(x, y, (i) => { if (terrain[i] !== T.water) terrain[i] = ford ? T.ford : T.water; });
       }
     }
   }
@@ -110,19 +195,11 @@ function tryGenerate(seed: number, kind: MapKind): GeneratedMap {
     return { x, y };
   });
 
-  // Paint one quadrant's features, then stamp them into all four.
-  const stamp = (x: number, y: number, fn: (i: number) => void) => {
-    if (x < 0 || y < 0 || x >= SIZE || y >= SIZE) return;
-    for (let r = 0; r < 4; r++) {
-      const [px, py] = rot(x, y, r);
-      fn(at(px, py));
-    }
-  };
-  for (let y = START.y - 7; y <= START.y + 7; y++) {
-    for (let x = START.x - 7; x <= START.x + 7; x++) {
-      const d = Math.sqrt((x - START.x) * (x - START.x) + (y - START.y) * (y - START.y));
-      if (d < 5.6) stamp(x, y, (i) => { terrain[i] = T.grass; });
-      else if (d < 7.4) stamp(x, y, (i) => { if (terrain[i] === T.mountain || terrain[i] === T.water) terrain[i] = T.grass; });
+  for (let y = START.y - 15; y <= START.y + 15; y++) {
+    for (let x = START.x - 15; x <= START.x + 15; x++) {
+      const d = dist(x, y, START.x, START.y);
+      if (d < HOME) stamp(x, y, (i) => { terrain[i] = T.grass; });
+      else if (d < HOME + 3.5) stamp(x, y, (i) => { if (terrain[i] === T.mountain || terrain[i] === T.water || terrain[i] === T.ford) terrain[i] = T.grass; });
     }
   }
   const cluster = (cx: number, cy: number, n: number, kindOf: number, per: number) => {
@@ -137,36 +214,59 @@ function tryGenerate(seed: number, kind: MapKind): GeneratedMap {
       });
     }
   };
-  const flip = hash(5, 5, s) > 0.5;
+  // Home ground: a wood, berries and a little of everything, enough for the first half hour.
+  const flip = pick(20) > 0.5;
   const place = (a: number, b: number): [number, number] => (flip ? [START.x + b, START.y + a] : [START.x + a, START.y + b]);
   for (let y = -3; y <= 3; y++) {
-    for (let x = -3; x <= 3; x++) {
-      if (Math.abs(x) + Math.abs(y) > 4) continue;
-      const [fx, fy] = place(-6 + x, 5 + y);
-      stamp(fx, fy, (i) => { terrain[i] = T.forest; });
+    for (let x = -4; x <= 3; x++) {
+      if (Math.abs(x) + Math.abs(y) > 5) continue;
+      stamp(...place(-7 + x, 4 + y), (i) => { terrain[i] = T.forest; });
     }
   }
-  cluster(...place(4, -5), 4, N.berries, NODE_AMOUNT.berries);
-  cluster(...place(6, 3), 4, N.stone, NODE_AMOUNT.stone);
-  cluster(...place(-2, 8), 3, N.iron, NODE_AMOUNT.iron);
-  cluster(...place(14, -4), 4, N.iron, NODE_AMOUNT.iron);
-  cluster(...place(12, 9), 4, N.stone, NODE_AMOUNT.stone);
-  cluster(...place(13, 1), 3, N.berries, NODE_AMOUNT.berries);
+  cluster(...place(4, -5), 5, N.berries, NODE_AMOUNT.berries);
+  cluster(...place(7, 3), 3, N.stone, NODE_AMOUNT.stone);
+  cluster(...place(-1, 9), 3, N.iron, NODE_AMOUNT.iron);
+  cluster(...place(9, -9), 2, N.gold, NODE_AMOUNT.gold);
+
+  // Farther deposits, richer with distance, each on open ground of its own.
+  const taken: [number, number][] = [];
+  SITES.forEach((q, k) => {
+    for (let n = 0; n < 60; n++) {
+      const x = Math.floor(4 + hash(n, k, s + 700) * (HALF - 7)), y = Math.floor(4 + hash(n, k, s + 750) * (HALF - 7));
+      const d = dist(x, y, START.x, START.y), t = terrain[at(x, y)];
+      if (d < q.near * K || d > q.far * K || t === T.water || t === T.mountain || t === T.ford) continue;
+      if (taken.some(([tx, ty]) => dist(x, y, tx, ty) < 9)) continue;
+      taken.push([x, y]);
+      return cluster(x, y, q.n, N[q.of], Math.round(NODE_AMOUNT[q.of] * q.rich));
+    }
+  });
+  // Rich ground where quarters meet: gold and iron beside the central water, for whoever holds it.
+  for (const [k, of, n, rich] of [[1, "gold", 4, 9], [2, "iron", 4, 9], [3, "stone", 4, 9]] as const) {
+    for (let q = 0; q < 80; q++) {
+      const x = Math.floor(HALF - (30 + hash(q, k, s + 800) * 12) * K + hash(q, k, s + 850) * 28 * K), y = Math.floor(HALF - (6 + hash(q, k, s + 870) * 34) * K);
+      const d = dist(x, y, c, c), t = terrain[at(Math.min(M, x), y)];
+      if (d < lakeR + 3 * K || d > 42 * K || t === T.water || t === T.mountain || t === T.ford || x >= HALF - 2) continue;
+      if (taken.some(([tx, ty]) => dist(x, y, tx, ty) < 9)) continue;
+      taken.push([x, y]);
+      cluster(x, y, n, N[of], Math.round(NODE_AMOUNT[of] * rich));
+      break;
+    }
+  }
   if (isleR > 0) {
-    cluster(Math.floor(c) - 1, Math.floor(c) - 1, 1, N.iron, NODE_AMOUNT.iron * 4);
-    cluster(Math.floor(c) - 2, Math.floor(c), 1, N.stone, NODE_AMOUNT.stone * 3);
+    cluster(Math.floor(c) - 1, Math.floor(c) - 1, 1, N.gold, NODE_AMOUNT.gold * 20);
+    cluster(Math.floor(c) - 3, Math.floor(c), 1, N.stone, NODE_AMOUNT.stone * 14);
   }
 
-  for (let y = 0; y <= c; y++) {
-    for (let x = 0; x <= c; x++) {
+  for (let y = 0; y < HALF; y++) {
+    for (let x = 0; x < HALF; x++) {
       const i = at(x, y);
-      if (terrain[i] === T.water && hash(x, y, s + 900) > 0.88) {
-        const open = [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dy]) =>
-          x + dx >= 0 && y + dy >= 0 && terrain[at(x + dx, y + dy)] === T.water);
-        if (open) stamp(x, y, (j) => { node[j] = N.fish; amount[j] = NODE_AMOUNT.fish; });
-      }
+      if (terrain[i] !== T.water || hash(x, y, s + 900) < 0.94) continue;
+      const open = [[1, 0], [-1, 0], [0, 1], [0, -1]].every(([dx, dy]) =>
+        x + dx >= 0 && y + dy >= 0 && terrain[at(x + dx, y + dy)] === T.water);
+      if (open) stamp(x, y, (j) => { node[j] = N.fish; amount[j] = NODE_AMOUNT.fish; });
     }
   }
+  if (!connected(terrain, starts)) return null;
   for (let i = 0; i < terrain.length; i++) {
     if (terrain[i] === T.forest && node[i] === N.none) {
       node[i] = N.wood;
@@ -177,9 +277,9 @@ function tryGenerate(seed: number, kind: MapKind): GeneratedMap {
 }
 
 /** Every pair of starts must be joined by land, or armies could never meet. */
-function connected(map: GeneratedMap) {
+function connected(terrain: Uint8Array, starts: { x: number; y: number }[]) {
   const seen = new Uint8Array(SIZE * SIZE);
-  const queue = [map.starts[0].y * SIZE + map.starts[0].x];
+  const queue = [starts[0].y * SIZE + starts[0].x];
   seen[queue[0]] = 1;
   for (let q = 0; q < queue.length; q++) {
     const i = queue[q], x = i % SIZE, y = (i - x) / SIZE;
@@ -187,33 +287,45 @@ function connected(map: GeneratedMap) {
       const nx = x + dx, ny = y + dy;
       if (nx < 0 || ny < 0 || nx >= SIZE || ny >= SIZE) continue;
       const j = ny * SIZE + nx;
-      if (seen[j] || map.terrain[j] === T.water || map.terrain[j] === T.mountain) continue;
+      if (seen[j] || terrain[j] === T.water || terrain[j] === T.mountain) continue;
       seen[j] = 1;
       queue.push(j);
     }
   }
-  return map.starts.every((p) => seen[p.y * SIZE + p.x]) && queue.length > SIZE * SIZE * 0.45;
+  return starts.every((p) => seen[p.y * SIZE + p.x]) && queue.length > SIZE * SIZE * 0.45;
 }
 
 const NAMES = {
   forest: ["Ravenwood", "Hobb's Copse", "Thornholt", "Alderwood", "Gallows Wood", "Wychelm", "Boarshaw", "Mistle Wood",
-    "Oldgrove", "Ashenholt", "Foxcovert", "Crowshaw", "Hartwood", "Nettlewood", "Yewdark", "Birchmere"],
+    "Oldgrove", "Ashenholt", "Foxcovert", "Crowshaw", "Hartwood", "Nettlewood", "Yewdark", "Birchmere",
+    "Owlhurst", "Tanglewood", "Hazelholt", "Badger's Copse", "Rowan Wood", "Hollin Shaw", "Bramblehurst", "Deepwood",
+    "Lindenshaw", "Wolfholt", "Mosswood", "Pinegarth", "Elderhurst", "Marten Wood", "Sparrow Copse", "Blackthorn Wood"],
   reeds: ["the Long Grass", "Harrow Reeds", "Larkfield", "Whisper Meadow", "Adder's Ley", "the Tawny Acre", "Hare Meadow", "Widow's Hay",
-    "Bracken Ley", "the Rushes", "Corncrake Field", "Tansy Meadow", "Sedgemoor", "Lapwing Ley", "Barley Reach", "Quail Meadow"],
+    "Bracken Ley", "the Rushes", "Corncrake Field", "Tansy Meadow", "Sedgemoor", "Lapwing Ley", "Barley Reach", "Quail Meadow",
+    "Foxtail Field", "Skylark Ley", "Yarrow Acre", "Plover Moor", "Thistle Ley", "Oat Reach", "Cuckoo Meadow", "Sorrel Field"],
   hill: ["Beacon Hill", "Gorse Tor", "Hangman's Rise", "Saddleback", "Kite Hill", "Merrow Down", "Cold Tor", "Shepherd's Seat",
-    "Wolf Down", "High Cairn", "Barrow Hill", "Pike Rise", "Stonecrop Tor", "Windle Down", "Rook Hill", "Grey Fell"],
-  ford: ["Stag Ford", "Miller's Ford", "Cattle Ford", "Friar's Crossing", "Heron Ford", "Salter's Ford", "Broken Ford", "Otter Crossing"],
+    "Wolf Down", "High Cairn", "Barrow Hill", "Pike Rise", "Stonecrop Tor", "Windle Down", "Rook Hill", "Grey Fell",
+    "Heather Fell", "Lantern Hill", "Ewe Down", "Buzzard Tor", "Tolling Rise", "Flint Down", "Curlew Fell", "Giant's Seat"],
+  ford: ["Stag Ford", "Miller's Ford", "Cattle Ford", "Friar's Crossing", "Heron Ford", "Salter's Ford", "Broken Ford", "Otter Crossing",
+    "Tinker's Ford", "Willow Ford", "Drover's Crossing", "Swan Ford", "Pilgrim's Crossing", "Eel Ford", "Maiden's Ford", "Cooper's Crossing"],
+  mountain: ["the Iron Teeth", "the Greybacks", "Mount Harrow", "the Old Men", "Frostcrown", "the Ram's Horns", "Mount Sorrow", "the Broken Crown",
+    "the Shards", "Mount Vigil", "the Anvils", "Eagle Crags", "the Stair", "Mount Ember", "the Wardens", "Storm Crags"],
+  lake: ["Mirrormere", "Heron Water", "Silverpool", "Black Tarn", "Loon Water", "Glasswater", "Pike Mere", "Mistmere", "Swan Water",
+    "Drowned Mere", "Kingfisher Water", "Long Tarn", "Moonmere"],
 } as const;
+type Named = keyof typeof NAMES;
+
+const RIVERS = ["the Wend", "the Alder", "the Marrow", "the Silverrun"];
 
 function namePlaces(terrain: Uint8Array, s: number): Place[] {
   const out: Place[] = [];
-  const used = { forest: 0, reeds: 0, hill: 0, ford: 0 };
-  const start = Math.floor(hash(9, 9, s) * 16);
   const seen = new Uint8Array(terrain.length);
-  const kinds: [number, keyof typeof NAMES, number, number][] = [
-    [T.forest, "forest", 7, 44], [T.tall, "reeds", 6, 40], [T.hill, "hill", 7, 50], [T.ford, "ford", 2, 12],
+  const mid = Math.floor(M / 2);
+  const kinds: [number, Named, number, number, number][] = [
+    [T.forest, "forest", 22, 190, 30], [T.tall, "reeds", 20, 150, 22], [T.hill, "hill", 22, 170, 22], [T.ford, "ford", 3, 24, 16],
+    [T.mountain, "mountain", 30, 260, 14], [T.water, "lake", 45, 100_000, 13],
   ];
-  for (const [code, kind, min, cap] of kinds) {
+  for (const [code, kind, min, cap, most] of kinds) {
     const found: { x: number; y: number; size: number }[] = [];
     for (let i = 0; i < terrain.length; i++) {
       if (seen[i] || terrain[i] !== code) continue;
@@ -241,16 +353,23 @@ function namePlaces(terrain: Uint8Array, s: number): Place[] {
       found.push({ x: best % SIZE, y: Math.floor(best / SIZE), size: tiles.length });
     }
     found.sort((a, b) => b.size - a.size || a.y - b.y || a.x - b.x);
-    for (const f of found.slice(0, NAMES[kind].length)) {
-      const list = NAMES[kind];
-      out.push({ name: list[(start + used[kind]++) % list.length], kind, ...f });
+    const list = NAMES[kind], start = Math.floor(hash(9, kind.length, s) * list.length);
+    let used = 0;
+    for (const f of found.slice(0, Math.min(most, list.length))) {
+      out.push({ name: kind === "lake" && !used ? list[0] : list[kind === "lake" ? used : (start + used) % list.length], kind, ...f });
+      used++;
     }
   }
-  const mid = Math.floor(M / 2);
-  if (terrain[mid * SIZE + mid] !== T.water) out.push({ name: "Crown Isle", kind: "isle", x: mid, y: mid, size: 30 });
-  let water = 0;
-  for (const t of terrain) if (t === T.water) water++;
-  if (water > 60) out.push({ name: "Mirrormere", kind: "lake", x: mid, y: mid - 7, size: water });
+  if (terrain[mid * SIZE + mid] !== T.water && terrain[(mid - Math.round(12 * K)) * SIZE + mid] === T.water) out.push({ name: "Crown Isle", kind: "isle", x: mid, y: mid, size: 60 });
+  // Rivers, named where they are farthest from both ends.
+  const wetAt = (x: number, y: number) => terrain[y * SIZE + x] === T.water || terrain[y * SIZE + x] === T.ford;
+  const y0 = Math.round(26 * K);
+  for (let x = mid - Math.round(16 * K); x <= mid + 16 * K; x++) {
+    if (!wetAt(x, y0) || !wetAt(x + 1, y0)) continue;
+    const o = Math.floor(hash(4, 4, s) * 4);
+    for (let r = 0; r < 4; r++) { const [px, py] = rot(x + 1, y0, r); out.push({ name: RIVERS[(o + r) % 4], kind: "river", x: px, y: py, size: 80 }); }
+    break;
+  }
   return out;
 }
 
@@ -258,8 +377,8 @@ function namePlaces(terrain: Uint8Array, s: number): Place[] {
 export function placeName(places: { name: string; kind: string; x: number; y: number }[], x: number, y: number): { name: string; d: number } {
   let name = "the open field", bd = 1e9;
   for (const p of places) {
-    if (p.kind === "lake") continue;
-    const d = Math.sqrt((p.x - x) * (p.x - x) + (p.y - y) * (p.y - y));
+    if (p.kind === "lake" || p.kind === "river" || p.kind === "mountain") continue;
+    const d = dist(p.x, p.y, x, y);
     if (d < bd) { bd = d; name = p.name; }
   }
   return { name, d: bd };

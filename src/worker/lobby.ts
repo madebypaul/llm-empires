@@ -1,8 +1,16 @@
 import { DurableObject } from "cloudflare:workers";
+import { modelById } from "../agents/catalog.ts";
 import type { MatchSummary } from "../host/protocol.ts";
 import type { Env } from "./env.ts";
+import { hasKeyFor } from "./models.ts";
+import { autoplay, build } from "./setup.ts";
 
 const MAX_LIVE = 8;
+/** Finished matches kept for replay. Older ones are forgotten so that storage cannot grow for ever. */
+const KEEP = 150;
+/** A live match reports every five minutes. One that has been silent this long is gone. */
+const SILENT_MS = 20 * 60_000;
+const LOOK_MS = 60_000;
 
 /** The notice board: which matches are live, how finished ones ended, and simple rate limits. */
 export class Lobby extends DurableObject<Env> {
@@ -12,13 +20,34 @@ export class Lobby extends DurableObject<Env> {
     super(ctx, env);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS matches (id TEXT PRIMARY KEY, created INTEGER, status TEXT, body TEXT)`);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS usage (day TEXT PRIMARY KEY, questions INTEGER)`);
+    // From the first visit on, the lobby looks after itself.
+    void ctx.blockConcurrencyWhile(async () => { if ((await ctx.storage.getAlarm()) === null) await ctx.storage.setAlarm(Date.now() + 1000); });
+  }
+
+  private rows(status: string, n: number) {
+    return this.ctx.storage.sql.exec<{ body: string }>(`SELECT body FROM matches WHERE status = ? ORDER BY created DESC LIMIT ?`, status, n).toArray().map((r) => JSON.parse(r.body) as MatchSummary);
   }
 
   list(): { live: MatchSummary[]; past: MatchSummary[] } {
     // A match whose room died without reporting back should not look live forever.
-    this.ctx.storage.sql.exec(`DELETE FROM matches WHERE status = 'live' AND created < ?`, Date.now() - 40 * 60_000);
-    const rows = (status: string, n: number) => this.ctx.storage.sql.exec<{ body: string }>(`SELECT body FROM matches WHERE status = ? ORDER BY created DESC LIMIT ?`, status, n).toArray().map((r) => JSON.parse(r.body) as MatchSummary);
-    return { live: rows("live", 20), past: rows("over", 200) };
+    for (const m of this.rows("live", 50)) if (Date.now() - (m.at ?? m.createdAt) > SILENT_MS) this.ctx.storage.sql.exec(`DELETE FROM matches WHERE id = ?`, m.id);
+    return { live: this.rows("live", 20), past: this.rows("over", KEEP) };
+  }
+
+  /** Keep one match going at all times, watched or not. */
+  async alarm() {
+    try {
+      const setup = this.list().live.length ? null : autoplay(this.env.AUTOPLAY, (id) => { const m = modelById(id); return !!m && hasKeyFor(m, this.env); });
+      const made = setup && build(setup);
+      if (made) await this.env.MATCH.get(this.env.MATCH.idFromName(made.id)).open({ ...made, auto: true });
+      const old = this.ctx.storage.sql.exec<{ id: string }>(`SELECT id FROM matches WHERE status = 'over' ORDER BY created DESC LIMIT 10 OFFSET ?`, KEEP).toArray();
+      for (const { id } of old) {
+        await this.env.MATCH.get(this.env.MATCH.idFromName(id)).forget();
+        this.ctx.storage.sql.exec(`DELETE FROM matches WHERE id = ?`, id);
+      }
+    } finally {
+      await this.ctx.storage.setAlarm(Date.now() + LOOK_MS);
+    }
   }
 
   report(m: MatchSummary) {

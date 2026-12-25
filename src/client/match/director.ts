@@ -1,0 +1,40 @@
+import { SIZE, TPS } from "../../engine/rules.ts";
+import type { World } from "../../engine/types.ts";
+import { companies, seat } from "../map/renderer.ts";
+
+/** One framing: where to look and how many tiles of land fill the height of the view. */
+export interface Shot { key: string; x: number; y: number; tiles: number; tight: boolean }
+
+const WIDE: Shot = { key: "wide", x: SIZE / 2, y: SIZE / 2 + 6, tiles: SIZE * 0.94, tight: false };
+const DULL = new Set(["begin", "dusk", "dawn", "pact_over", "meanwhile"]);
+
+/**
+ * Where the eye should be: the largest fight, else the last thing worth seeing, else a slow round
+ * of the empires at work, so that a quiet hour is still worth watching.
+ */
+export function direct(w: World): Shot {
+  const fights = w.battles.filter((b) => w.tick - b.last < 6 * TPS && b.fighters.length > 1);
+  if (fights.length) {
+    const size = (b: World["battles"][number]) => Object.values(b.force).reduce((s, v) => s + v, 0);
+    const b = fights.reduce((m, f) => (size(f) > size(m) * 1.3 ? f : m));
+    return { key: `battle${b.id}`, x: b.x, y: b.y, tiles: Math.min(24, 14 + size(b) * 0.25), tight: true };
+  }
+  for (let i = w.events.length - 1; i >= 0 && w.tick - w.events[i].tick < 14 * TPS; i--) {
+    const e = w.events[i];
+    if (e.weight >= 2 && !DULL.has(e.type)) return { key: `event${e.id}`, x: e.x, y: e.y, tiles: 21, tight: false };
+  }
+  const alive = w.players.filter((p) => p.alive), n = Math.floor(w.tick / (22 * TPS));
+  if (!alive.length || n % (alive.length * 2 + 1) === alive.length * 2) return WIDE;
+  const p = alive[n % alive.length], home = seat(w, p.id), turn = Math.floor(n / alive.length) % 3;
+  if (turn === 1) {
+    const army = companies(w, () => true).filter((c) => c.owner === p.id).sort((a, b) => b.units.length - a.units.length)[0];
+    if (army) return { key: `army${p.id}-${n}`, x: army.x, y: army.y, tiles: 17, tight: false };
+  }
+  if (turn > 0) {
+    // The busiest spot away from home: a wood being felled, a mine, a farm.
+    const folk = w.units.filter((u) => u.owner === p.id && (u.type === "villager" || u.type === "fisher") && home && Math.hypot(u.x - home.x, u.y - home.y) > 4);
+    const best = folk.map((u) => ({ u, n: folk.filter((v) => Math.hypot(v.x - u.x, v.y - u.y) < 4).length })).sort((a, b) => b.n - a.n || a.u.id - b.u.id)[0];
+    if (best) return { key: `work${p.id}-${n}`, x: best.u.x, y: best.u.y, tiles: 14, tight: false };
+  }
+  return home ? { key: `home${p.id}-${n}`, x: home.x, y: home.y, tiles: 20, tight: false } : WIDE;
+}

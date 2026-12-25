@@ -1,6 +1,7 @@
-import type { Persona } from "../agents/bots.ts";
+import type { BotMemory, Persona } from "../agents/bots.ts";
 import type { Effort } from "../agents/catalog.ts";
-import type { Command, DecisionRecord, MatchSetup } from "../engine/types.ts";
+import type { Snapshot } from "../engine/snapshot.ts";
+import type { Command, DecisionRecord, GameEvent, MatchSetup } from "../engine/types.ts";
 
 export type SeatConfig =
   | { kind: "bot"; persona: Persona }
@@ -13,15 +14,34 @@ export interface MatchConfig {
   createdAt: number;
   setup: MatchSetup;
   seats: SeatConfig[];
+  /** Started by the arena itself, because nothing else was on. */
+  auto?: boolean;
 }
 
+/**
+ * The world at one moment, with the number of decisions already in it. It saves replaying hours of
+ * match: only the decisions after `applied` still have to be played.
+ */
+export interface Moment extends Snapshot { applied: number }
+/** What the host itself restarts from. `minds` lets house bots pick up their thread. */
+export interface HostSnapshot extends Moment { minds: (BotMemory | null)[] }
+
+/** What a spectator needs to jump to a moment: a world, and the events up to it that are new to them. */
+export interface Jump { snapshot: Moment; events: GameEvent[] }
+
 export type Wire =
-  | { t: "hello"; config: MatchConfig; log: DecisionRecord[]; tick: number; over: boolean; seat: number }
+  | {
+      t: "hello"; config: MatchConfig; log: DecisionRecord[]; tick: number; over: boolean; seat: number;
+      /** Model seats this connection may counsel. */
+      mine: number[];
+      /** A recent world to start from instead of the opening. */
+      from?: Jump;
+    }
   | { t: "decision"; d: DecisionRecord }
   /** The world has reached `tick`; every decision for earlier ticks has been sent. */
   | { t: "clock"; tick: number; thinking: number[]; over: boolean; hash?: number };
 
-export type ClientWire = { t: "command"; commands: Command[] };
+export type ClientWire = { t: "command"; commands: Command[] } | { t: "counsel"; player: number; text: string };
 
 export interface AskBody {
   player: number;
@@ -44,4 +64,12 @@ export interface MatchSummary {
   reason: string;
   seconds: number;
   renown: number[];
+  auto?: boolean;
+  /** When this was written, in wall clock milliseconds. */
+  at?: number;
 }
+
+/** Match lengths on offer, in minutes. */
+export const LENGTHS = [60, 120, 180] as const;
+/** A message to one's own model may be this long. */
+export const COUNSEL_MAX = 400;

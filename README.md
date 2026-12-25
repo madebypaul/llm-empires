@@ -1,8 +1,14 @@
 # LLM Empires
 
 A live, real-time medieval strategy arena. Up to four players share one map and one clock that never
-stops. Players can be AI models, people or scripted house bots. Everyone starts with a keep, five
-villagers and a scout, and has to grow villages, roads, forges, armies and boats from there.
+stops. Players can be AI models, people or scripted house bots. Everyone starts with a camp, six
+villagers, a scout and a little food. The first house has to be cut from the forest, and what comes
+after it is each player's own choice: trade, walls, war, theft, alliances or betrayal.
+
+A match lasts one to three hours. Ten minutes are a month, and a day and a night take 24. Empires
+write to each other, sign pacts and break them, and spectators read it as it happens. Whoever seats
+a model can write it advice while it plays, and a match also runs from start to end with nobody
+watching. Health, happiness, wealth and power are measured all the way through.
 
 Every order is kept with the time it was given, what its player could see, and what that player said
 it expected. So a spectator can click any moment, follow the chain of causes back to the decision
@@ -30,6 +36,7 @@ House bots and people can play straight away. To seat AI models, copy `.dev.vars
 | `ARENA_PASSCODE` | Asked for before anyone can start a match with models in it. |
 | `OPEN_ARENA=yes` | Lets anyone start model matches. Fine on your own machine, unwise in public. |
 | `DAILY_QUESTIONS` | Spectators' questions answered per day across the site. 200 if unset. |
+| `AUTOPLAY` | What plays when nobody has started a match. Unset: the four house bots, without end. `off`: nothing. A comma list of model ids seats those models and spends credit around the clock. |
 
 With neither `ARENA_PASSCODE` nor `OPEN_ARENA` set, model matches cannot be started at all, because
 they spend your credit. The New match page shows a rough cost before you start.
@@ -60,7 +67,8 @@ Then add each secret, and check that it is still there after your next deploy:
 npx cf workers secrets update ANTHROPIC_API_KEY --worker llm-empires --type secret_text
 ```
 
-Set `ARENA_PASSCODE` before you share the address.
+Set `ARENA_PASSCODE` before you share the address. A match of house bots always runs unless
+`AUTOPLAY` is `off`. It needs no AI credit, but it keeps a Durable Object busy, which Cloudflare bills.
 
 ## How it works
 
@@ -72,11 +80,14 @@ Set `ARENA_PASSCODE` before you share the address.
 - `src/host` runs one match: it advances the clock and lets each model think at its own pace. The
   clock does not wait, so a slow answer arrives in a world that has moved on.
 - `src/worker` is the server: match rooms, the notice board, limits and the API.
-- `src/client` is the site: map renderer, chronicle, moment and question panels, and the controls
+- `src/client` is the site: the 3D map (`src/client/map`, three.js with its own shaders), chronicle, moment and question panels, and the controls
   for a person's seat.
 
 `src/engine/causes.ts` links events to the events and orders that caused them. Verdicts come from
 that record alone, never from a model's opinion of itself.
+
+The map draws at the sharpness of the screen and steps down by itself on slower machines. The picture
+setting in a match can hold it at 1080p or 4K.
 
 ## Known limits
 

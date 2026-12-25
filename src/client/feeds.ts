@@ -3,9 +3,9 @@ import { SeatError } from "../agents/catalog.ts";
 import type { Driver } from "../agents/drivers.ts";
 import { answerFromRecord, askPrompt, type AskContext } from "../agents/interrogate.ts";
 import { TPS } from "../engine/rules.ts";
-import type { Command, DecisionRecord } from "../engine/types.ts";
+import type { Command, DecisionRecord, GameEvent } from "../engine/types.ts";
 import { MatchHost } from "../host/match.ts";
-import type { AskBody, MatchConfig, Wire } from "../host/protocol.ts";
+import type { AskBody, ClientWire, HostSnapshot, Jump, MatchConfig, Moment, Wire } from "../host/protocol.ts";
 import type { Feed } from "./store.ts";
 
 /** Asks Claude from inside the page, when the page is hosted somewhere that offers it. */
@@ -18,40 +18,61 @@ export const usePageClaude = () => useSyncExternalStore((f) => { waiting.add(f);
 const WHY: Record<string, string> = { not_granted: "This page was not allowed to ask Claude", rate_limited: "Claude is rate limited for this account" };
 
 /** What a page keeps of a match so that a reload can pick it up again. */
-export interface Saved { config: MatchConfig; log: DecisionRecord[]; tick: number }
+export interface Saved { config: MatchConfig; log: DecisionRecord[]; tick: number; from?: { snapshot: HostSnapshot; events: GameEvent[] } }
 
-/** A match running entirely in this tab. */
+/** Claude gets this long to be allowed onto the field before the match starts without it. */
+const HOLD_MS = 20_000;
+/** A sleeping laptop resumes the match where it was; a merely throttled tab catches up. */
+const NAP = 90;
+
+/** A match running entirely in this tab, for as long as the page is open, watched or not. */
 export class LocalFeed implements Feed {
   readonly host: MatchHost;
   setRate?: (r: number) => void;
-  private on: (w: Wire) => void = () => {};
+  private on: ((w: Wire) => void) | null = null;
   private clock = 0;
   private rate = 1;
   private saw = new Map<number, string>();
-  /** The match has a model in it, which thinks in real time: no speeding up, no running unseen. */
-  private models: boolean;
+  private moments: Moment[] = [];
+  /** Playing through the opening before anyone sees it, a slice at a time. */
+  private warming: boolean;
   /** Held at the opening bell until Claude has been allowed to play, so rivals get no head start. */
   private held: boolean;
-  private open_ = false;
-  private awake: (() => void)[] = [];
+  private timer: ReturnType<typeof setInterval> | undefined;
+  private ended = false;
 
   constructor(config: MatchConfig, private warm = 0, saved?: Saved) {
-    this.models = config.seats.some((s) => s.kind === "model");
-    this.held = this.models && !saved;
-    this.host = new MatchHost(config, { send: (w) => this.on(w), driver: () => this.claude(), saw: (id, text) => this.saw.set(id, text) });
-    if (saved) this.host.restore(saved.log, saved.tick);
-    if (!this.models) this.setRate = (r) => { this.rate = r; };
+    const models = config.seats.some((s) => s.kind === "model");
+    this.held = models && !saved;
+    this.warming = warm > 0 && !saved;
+    this.host = new MatchHost(config, {
+      send: (w) => { if (!this.warming) this.on?.(w); },
+      driver: () => this.claude(),
+      saw: (id, text) => this.saw.set(id, text),
+      snap: (s) => { this.keep(s); if (this.warming) setTimeout(() => this.greet()); },
+    });
+    if (saved) this.host.restore(saved.log, saved.tick, saved.from);
+    // A model thinks in real time, so a match with one in it cannot be sped up.
+    if (!models) this.setRate = (r) => { this.rate = r; };
   }
 
-  get saved(): Saved { return { config: this.host.config, log: this.host.log, tick: this.host.tick }; }
-  private get resting() { return !this.open_ || (this.models && document.hidden); }
+  get saved(): Saved {
+    const h = this.host;
+    return { config: h.config, log: h.log, tick: h.tick, from: { snapshot: h.snapshot(), events: h.sim.w.events } };
+  }
+
+  private keep(s: Moment) { this.moments.push({ tick: s.tick, events: s.events, applied: s.applied, world: s.world }); }
+  private greet() {
+    const seats = this.host.config.seats;
+    this.on?.(this.host.hello(seats.findIndex((s) => s.kind === "human"), seats.flatMap((s, p) => (s.kind === "model" ? [p] : []))));
+  }
 
   private claude(): Driver {
     let misses = 0;
     return async ({ system, turns, signal }) => {
-      // Nobody is watching: the match is standing still, so no question is worth asking yet.
-      while (this.resting) await new Promise<void>((r) => this.awake.push(r));
-      if (!sampler) throw new SeatError("Claude is not available on this page", true);
+      // After a reload the match is back before the page has been handed its line to Claude.
+      if (!sampler) await new Promise<void>((r) => { const go = () => { waiting.delete(go); r(); }; waiting.add(go); setTimeout(go, 10_000); });
+      if (!sampler) { this.held = false; throw new SeatError("Claude is not available on this page", true); }
       try {
         const r = await sampler(`${system}\n\n${turns.map((t) => t.content).join("\n\n")}`, { signal, onText: () => { this.held = false; } });
         if (r.truncated) throw new SeatError("The answer ran past its length limit");
@@ -65,29 +86,60 @@ export class LocalFeed implements Feed {
     };
   }
 
+  /** The match goes on after the listener leaves; only dispose() ends it. */
   open(on: (w: Wire) => void) {
-    if (this.host.tick < this.warm) this.host.advanceTo(this.warm, this.warm + 1);
-    this.clock = this.host.tick;
     this.on = on;
-    this.open_ = true;
-    on(this.host.hello(this.host.config.seats.findIndex((s) => s.kind === "human")));
-    this.host.start();
-    let last = performance.now();
-    const id = setInterval(() => {
-      const now = performance.now(), dt = Math.min(1, (now - last) / 1000);
-      last = now;
-      if (this.resting) return;
-      this.awake.splice(0).forEach((f) => f());
-      if (this.held) return;
-      // A background tab is throttled; the match waits for it rather than racing to catch up.
-      this.clock += dt * TPS * this.rate;
-      this.host.advanceTo(Math.floor(this.clock));
-      if (this.host.over) clearInterval(id);
-    }, 50);
-    return () => { clearInterval(id); this.open_ = false; this.on = () => {}; };
+    this.greet();
+    if (!this.timer && !this.ended) this.run();
+    return () => { if (this.on === on) this.on = null; };
   }
 
-  send(commands: Command[]) { const p = this.host.config.seats.findIndex((s) => s.kind === "human"); if (p >= 0) this.host.human(p, commands); }
+  private run() {
+    this.timer = setInterval(() => this.beat(), 50);
+    if (this.warming) this.warmUp(); else this.begin();
+  }
+
+  private warmUp() {
+    if (this.ended) return;
+    // A tab out of sight gets one turn a second, and has no frames to keep smooth.
+    const until = performance.now() + (document.hidden ? 250 : 14);
+    while (this.host.tick < this.warm && !this.host.over && performance.now() < until) this.host.advanceTo(this.host.tick + 5);
+    if (this.host.tick < this.warm && !this.host.over) { setTimeout(() => this.warmUp()); return; }
+    this.host.latest = this.host.snapshot();
+    this.keep(this.host.latest);
+    this.warming = false;
+    this.greet();
+    this.begin();
+  }
+
+  private last = 0;
+  private begin() {
+    this.clock = this.host.tick;
+    this.last = performance.now();
+    if (this.held) setTimeout(() => { this.held = false; }, HOLD_MS);
+    this.host.start();
+  }
+
+  private beat() {
+    if (this.warming) return;
+    const now = performance.now(), dt = Math.min(NAP, (now - this.last) / 1000);
+    this.last = now;
+    if (this.held) return;
+    this.clock += dt * TPS * this.rate;
+    this.host.advanceTo(Math.floor(this.clock), document.hidden ? 600 : 60);
+    if (this.host.over) clearInterval(this.timer);
+  }
+
+  /** Another match takes this one's place. */
+  dispose() { this.ended = true; clearInterval(this.timer); this.host.stop(); this.on = null; }
+
+  send(commands: Command[]) { const p = this.host.config.seats.findIndex((s) => s.kind === "human"); if (p >= 0 && !this.warming) this.host.human(p, commands); }
+  counsel(player: number, text: string) { this.host.counsel(player, text); }
+
+  async past(tick: number, known: number) {
+    const s = this.moments.findLast((m) => m.tick <= tick);
+    return s ? this.host.jump(s, known) : null;
+  }
 
   async ask(b: AskBody, onText: (t: string) => void) {
     const h = this.host, w = h.sim.w;
@@ -115,7 +167,11 @@ export class LocalFeed implements Feed {
 /** A match on the arena server. */
 export class SocketFeed implements Feed {
   private ws: WebSocket | null = null;
-  constructor(private id: string, private key = "") {}
+  private keys: string[];
+  /** Decisions received so far; after a lost connection only the later ones are sent again. */
+  private have = 0;
+  /** One key per seat this viewer plays or commands. */
+  constructor(private id: string, keys: string | string[] = []) { this.keys = [keys].flat().filter(Boolean); }
 
   open(on: (w: Wire) => void, state: (s: "open" | "lost" | "missing") => void) {
     let closed = false, tries = 0, done = false;
@@ -123,12 +179,19 @@ export class SocketFeed implements Feed {
     const connect = () => {
       const u = new URL(`/api/matches/${this.id}/ws`, location.href);
       u.protocol = u.protocol === "https:" ? "wss:" : "ws:";
-      if (this.key) u.searchParams.set("key", this.key);
+      for (const k of this.keys) u.searchParams.append("key", k);
+      if (this.have) u.searchParams.set("have", String(this.have));
       const ws = (this.ws = new WebSocket(u));
-      let heard = false;
+      let heard = false, parts = "";
       ws.onmessage = (e) => {
-        const m = JSON.parse(e.data as string) as Wire;
+        let text = e.data as string;
         heard = true; tries = 0;
+        // A long greeting arrives cut up: "#2/3|..."
+        const cut = /^#(\d+)\/(\d+)\|/.exec(text);
+        if (cut) { parts += text.slice(cut[0].length); if (cut[1] !== cut[2]) return; text = parts; parts = ""; }
+        const m = JSON.parse(text) as Wire;
+        if (m.t === "decision") this.have = Math.max(this.have, m.d.id);
+        if (m.t === "hello") this.have = Math.max(this.have, m.log[m.log.length - 1]?.id ?? 0);
         if (m.t !== "decision" && m.over) done = true;
         on(m);
         if (m.t === "hello") state("open");
@@ -144,7 +207,14 @@ export class SocketFeed implements Feed {
     return () => { closed = true; clearTimeout(timer); this.ws?.close(); };
   }
 
-  send(commands: Command[]) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify({ t: "command", commands })); }
+  private say(m: ClientWire) { if (this.ws?.readyState === 1) this.ws.send(JSON.stringify(m)); }
+  send(commands: Command[]) { this.say({ t: "command", commands }); }
+  counsel(player: number, text: string) { this.say({ t: "counsel", player, text }); }
+
+  async past(tick: number, known: number) {
+    const r = await fetch(`/api/matches/${this.id}/snapshot?tick=${Math.floor(tick)}&known=${known}`);
+    return r.ok ? ((await r.json()) as Jump) : null;
+  }
 
   async ask(b: AskBody, onText: (t: string) => void) {
     const r = await fetch(`/api/matches/${this.id}/ask`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(b) });

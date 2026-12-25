@@ -44,9 +44,11 @@ export function dossier(c: AskContext): string {
     const after = aftermath(c.events, d.id).filter((e) => e.tick <= c.now);
     L.push(`What came of it:\n${after.length ? after.map((e) => `- ${line(e, c.players)}`).join("\n") : "- nothing notable so far"}`);
   } else L.push("\nNo decision of this player is tied to that moment.");
-  const others = c.log.filter((r) => r.player === c.player && r.id !== d?.id && r.intent && r.tick <= c.now);
+  const others = c.log.filter((r) => r.player === c.player && !r.by && r.id !== d?.id && r.intent && r.tick <= c.now);
   const near = others.sort((a, b) => Math.abs(a.tick - (d?.tick ?? c.now)) - Math.abs(b.tick - (d?.tick ?? c.now))).slice(0, 5).sort((a, b) => a.tick - b.tick);
   if (near.length) L.push(`\nITS DECISIONS AROUND THEN\n${near.map((r) => `- ${clock(r.tick / TPS)} ${r.intent}${r.expect ? ` (expected: ${r.expect})` : ""}`).join("\n")}`);
+  const advice = c.events.filter((e) => (e.type === "counsel" || e.type === "reply") && e.owner === c.player && e.tick <= c.now).slice(-6);
+  if (advice.length) L.push(`\nBETWEEN IT AND ITS COMMANDER, the person who seated it\n${advice.map((e) => `- ${line(e, c.players)}`).join("\n")}`);
   if (c.saw) L.push(`\nTHE REPORT IT WAS READING WHEN IT DECIDED\n${c.saw}`);
   return L.join("\n");
 }

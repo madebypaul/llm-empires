@@ -7,12 +7,14 @@ import { answerFromRecord, askPrompt } from "../src/agents/interrogate.ts";
 import { observe, render } from "../src/agents/observe.ts";
 import { parseReply } from "../src/agents/parse.ts";
 import { rulebook } from "../src/agents/prompt.ts";
+import { SIZE } from "../src/engine/rules.ts";
 import { Sim, createWorld, hashWorld } from "../src/engine/sim.ts";
 import { MatchHost } from "../src/host/match.ts";
 import type { MatchConfig, Wire } from "../src/host/protocol.ts";
 import { MatchStore, type Feed } from "../src/client/store.ts";
 
 const answer = JSON.stringify({ intent: "open with villagers", expect: "food comes in", reasoning: "berries are close", commands: [{ do: "gather", units: ["idle:villager"], resource: "food" }, { do: "train", unit: "villager" }, { do: "summon", unit: "dragon" }], notes: "berries first" });
+const replying = JSON.stringify({ ...JSON.parse(answer), reply: "Agreed, wood first.", commands: [{ do: "gather", units: ["villager:3"], resource: "wood" }] });
 
 describe("reading a model's answer", () => {
   it.each([["bare", answer], ["fenced", "Here you go:\n```json\n" + answer + "\n```\nGood luck!"], ["after prose with braces", "I think {maybe} this:\n" + answer]])("accepts JSON that is %s", (_, text) => {
@@ -27,19 +29,19 @@ describe("reading a model's answer", () => {
 
 describe("what a player can see", () => {
   it("never mentions a rival that is out of sight", () => {
-    const w = createWorld({ seed: 3, map: "riverlands", timeLimit: 600, seats: [{ name: "Ada" }, { name: "Bo" }] });
+    const w = createWorld({ seed: 3, map: "riverlands", timeLimit: 3600, seats: [{ name: "Ada" }, { name: "Bo" }] });
     const sim = new Sim(w), o = observe(sim, 0);
     expect(o.seen).toEqual([]);
     expect(o.known).toEqual([]);
     const s = w.starts[1];
-    for (const place of o.places) expect(w.vis[0][Math.floor(place.y) * 64 + Math.floor(place.x)]).toBeGreaterThan(0);
+    for (const place of o.places) expect(w.vis[0][Math.floor(place.y) * SIZE + Math.floor(place.x)]).toBeGreaterThan(0);
     expect(render(o)).not.toMatch(new RegExp(`\\b${s.x},${s.y}\\b`));
   });
   it("comes with rules that match the engine", () => { expect(rulebook()).toMatch(/chains cost 8 iron/i); });
 });
 
 // ---------------------------------------------------------------- mock providers
-let server: Server, base = "", asked: { path: string; auth: string; body: any }[] = [], mode: "ok" | "refuse" | "down" = "ok";
+let server: Server, base = "", asked: { path: string; auth: string; body: any }[] = [], mode: "ok" | "reply" | "refuse" | "down" = "ok";
 beforeAll(async () => {
   server = createServer((req, res) => {
     let raw = "";
@@ -58,9 +60,9 @@ beforeAll(async () => {
       ev({ type: "content_block_delta", index: 0, delta: { type: "thinking_delta", thinking: "Food first." } });
       ev({ type: "content_block_stop", index: 0 });
       ev({ type: "content_block_start", index: 1, content_block: { type: "text", text: "" } });
-      if (mode === "ok") ev({ type: "content_block_delta", index: 1, delta: { type: "text_delta", text: answer } });
+      if (mode === "ok" || mode === "reply") ev({ type: "content_block_delta", index: 1, delta: { type: "text_delta", text: mode === "ok" ? answer : replying } });
       ev({ type: "content_block_stop", index: 1 });
-      ev({ type: "message_delta", delta: { stop_reason: mode === "ok" ? "end_turn" : "refusal", stop_sequence: null }, usage: { output_tokens: 42 } });
+      ev({ type: "message_delta", delta: { stop_reason: mode === "ok" || mode === "reply" ? "end_turn" : "refusal", stop_sequence: null }, usage: { output_tokens: 42 } });
       ev({ type: "message_stop" });
       res.end();
     });
@@ -101,7 +103,7 @@ describe("providers", () => {
 });
 
 describe("a match with a model in it", () => {
-  const config: MatchConfig = { id: "m", createdAt: 0, seats: [{ kind: "model", model: "claude-opus-5-6", effort: "low" }, { kind: "bot", persona: "steward" }], setup: { seed: 21, map: "lakeland", timeLimit: 240, seats: [{ name: "Claude Opus 5.6" }, { name: "The Steward" }] } };
+  const config: MatchConfig = { id: "m", createdAt: 0, seats: [{ kind: "model", model: "claude-opus-5-6", effort: "low" }, { kind: "bot", persona: "steward" }], setup: { seed: 21, map: "lakeland", timeLimit: 3600, seats: [{ name: "Claude Opus 5.6" }, { name: "The Steward" }] } };
 
   it("plays the model's orders, keeps its reasoning, restores from its log and answers for itself", async () => {
     mode = "ok";
@@ -129,10 +131,10 @@ describe("a match with a model in it", () => {
 
     // A spectator's browser hears only the wire, and must end up with the same world.
     let hear: (m: Wire) => void = () => {};
-    const feed: Feed = { open: (on) => { hear = on; return () => {}; }, send() {}, ask: async () => "record" };
+    const feed: Feed = { open: (on) => { hear = on; return () => {}; }, send() {}, counsel() {}, past: async () => null, ask: async () => "record" };
     const store = new MatchStore(feed);
     store.start();
-    hear({ t: "hello", config, log: [], tick: 0, over: false, seat: -1 });
+    hear({ t: "hello", config, log: [], tick: 0, over: false, seat: -1, mine: [] });
     wire.forEach(hear);
     while (store.behind > 0) store.frame(0.05);
     expect(store.desync).toBe(false);
@@ -153,5 +155,47 @@ describe("a match with a model in it", () => {
     expect(h.log.find((d) => d.player === 0)?.error).toBeTruthy();
     expect(h.tick).toBe(400);
     mode = "ok";
+  }, 20_000);
+
+  it("hears its commander at once, answers on record, and only when it was spoken to", async () => {
+    mode = "reply"; asked = [];
+    const h = new MatchHost(config, { send() {}, driver: (id) => driverFor(modelById(id)!, keys()) });
+    h.start();
+    const until = async (done: () => boolean) => { for (let i = 0; i < 80 && !done(); i++) { h.advanceTo(h.tick + 1); await new Promise((r) => setTimeout(r, 25)); } expect(done()).toBe(true); };
+    const mine = () => h.log.filter((d) => d.player === 0 && !d.by);
+    await until(() => mine().length === 1);
+    // Nobody had said anything, so there is nothing to answer.
+    expect(mine()[0].commands.map((c) => c.do)).toEqual(["gather"]);
+    expect(h.counsel(1, "a bot has no commander")).toBe(false);
+    expect(h.counsel(0, "  Chop wood\nfirst.  ")).toBe(true);
+    await until(() => mine().length === 2);
+    h.stop();
+    const said = h.log.find((d) => d.by)!, reply = mine()[1];
+    expect(said).toMatchObject({ by: "commander", player: 0, commands: [{ do: "counsel", text: "Chop wood first." }] });
+    expect(asked[1].body.messages.at(-1).content).toContain("Chop wood first.");
+    expect(asked[0].body.system).toEqual(asked[1].body.system);
+    expect(reply.commands[0]).toEqual({ do: "reply", text: "Agreed, wood first." });
+    const ev = h.sim.w.events, heardIt = ev.find((e) => e.type === "counsel")!, answered = ev.find((e) => e.type === "reply")!;
+    expect(answered).toMatchObject({ owner: 0, causes: [heardIt.id], decs: [reply.id], data: { text: "Agreed, wood first." } });
+    // The rival never learns of it, and a replay tells the same story.
+    expect(render(observe(h.sim, 1))).not.toMatch(/Chop wood|Agreed/);
+    const again = new MatchHost(config, { send() {} });
+    again.restore(h.log, h.tick);
+    expect(hashWorld(again.sim.w)).toBe(hashWorld(h.sim.w));
+    mode = "ok";
+  }, 20_000);
+
+  it("looks up early for a private message, but rests otherwise", async () => {
+    mode = "ok"; asked = [];
+    const h = new MatchHost(config, { send() {}, driver: (id) => driverFor(modelById(id)!, keys()) });
+    h.start();
+    const wait = async (ms: number) => { for (let t = 0; t < ms; t += 50) { h.advanceTo(h.tick + 1); await new Promise((r) => setTimeout(r, 50)); } };
+    await wait(1500);
+    expect(asked).toHaveLength(1);
+    h.submit(1, { seen: h.tick, latencyMs: 0, intent: "", expect: "", thoughts: "", commands: [{ do: "say", to: "Claude Opus 5.6", text: "Do you want my wood?" }] });
+    await wait(5000);
+    h.stop();
+    expect(asked).toHaveLength(2);
+    expect(asked[1].body.messages.at(-1).content).toContain("Do you want my wood?");
   }, 20_000);
 });
