@@ -9,16 +9,17 @@ import { Decision, at, type Open } from "./words.tsx";
 
 const QUIET = new Set(["muster", "road", "plan_set", "dawn", "settlers"]);
 
-export function Chronicle({ store, names, open, all, setAll }: { store: MatchStore; names: string[]; open: (o: Open) => void; all: boolean; setAll: (v: boolean) => void }) {
+export function Chronicle({ store, names, open, all, setAll, only = -1 }: { store: MatchStore; names: string[]; open: (o: Open) => void; all: boolean; setAll: (v: boolean) => void; only?: number }) {
   useMatch(store);
   const w = store.world;
   const list = useMemo(() => {
-    const known = w.events.filter((e) => store.mayKnow(e)), big = known.filter((e) => e.weight >= 2 && !QUIET.has(e.type));
+    const known = w.events.filter((e) => store.mayKnow(e) && (only < 0 || e.owner === only || e.other === only || e.type === "blight")), big = known.filter((e) => e.weight >= 2 && !QUIET.has(e.type));
     // A young match has few turning points, so the small steps fill in until it does.
     return (all || big.length < 6 ? known : big).slice(-160).reverse();
-  }, [w.events, w.events.length, all, store.playingSeat]);
+  }, [w.events, w.events.length, all, only, store.playingSeat]);
   return (
-    <section className="chronicle" aria-label="Chronicle">
+    <section className="chronicle" aria-label="Story">
+      {only >= 0 && <p className="fine">Only what touches {names[only]}. Press it again in the list to hear about everyone.</p>}
       <ol>
         {list.map((e) => (
           <li key={e.id} className={`w${e.weight}`}>
@@ -97,7 +98,7 @@ function Ask({ store, names, player, event, d, others, pick }: { store: MatchSto
   const [q, setQ] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
-  const it = seat.kind === "model";
+  const it = seat.kind === "model" && !store.world.players[player].guest;
   const ideas = it ? ["Why this, and why then?", "What did you expect to happen?", "Was that skill or luck?"] : ["Why this, and why then?", "What did it expect?", "Was that skill or luck?"];
 
   const ask = async (question: string) => {
@@ -120,7 +121,7 @@ function Ask({ store, names, player, event, d, others, pick }: { store: MatchSto
       <h3>{it ? <>Ask <Name p={player} names={names} /></> : <>Ask about <Name p={player} names={names} /></>}
         {others.length > 0 && <span className="switch">{others.map((p) => <button key={p} className="quiet" onClick={() => pick(p)}><Shield p={p} size={16} />Ask {names[p]}</button>)}</span>}</h3>
       {lines.map((l, i) => l.role === "user" ? <p key={i} className="q">{l.content}</p> : <div key={i} className="a"><p>{l.content || <span className="dots">Thinking it over<i /></span>}</p>
-        {l.by && l.by !== "player" && <small>{l.by === "analyst" ? "Answered by the match analyst from the record." : seat.kind === "bot" ? "Quoted from the record. A scripted bot cannot be questioned." : "Quoted from the record. No model is connected to answer."}</small>}</div>)}
+        {l.by && l.by !== "player" && <small>{l.by === "analyst" ? "Answered by the match analyst from the record." : seat.kind === "bot" && !store.world.players[player].guest ? "Quoted from the record. A house bot cannot be questioned." : "Quoted from the record. No model is connected to answer."}</small>}</div>)}
       {error && <p className="error" role="alert">{error}</p>}
       {!lines.length && <div className="ideas">{ideas.map((x) => <button key={x} onClick={() => void ask(x)}>{x}</button>)}</div>}
       <form onSubmit={submit}><input value={q} onChange={(ev) => setQ(ev.target.value)} maxLength={600} placeholder={it ? "Question its call" : "Ask the match analyst"} aria-label="Your question" /><button aria-label="Ask" disabled={busy || !q.trim()}><Icon name="send" /></button></form>

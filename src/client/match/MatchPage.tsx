@@ -1,78 +1,120 @@
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
-import { TPS, calendar, dayPhase } from "../../engine/rules.ts";
-import type { Quality, Scene } from "../map/renderer.ts";
+import { TPS } from "../../engine/rules.ts";
+import { go } from "../arena.ts";
+import { seat as townOf, type Quality, type Scene } from "../map/renderer.ts";
 import { setSettings, useSettings } from "../settings.ts";
 import type { MatchStore } from "../store.ts";
-import { Icon, Parts, Shield, hms, hours, useMatch } from "../ui.tsx";
+import { Icon, Parts, Shield, hms, useMatch } from "../ui.tsx";
 import { Counsel } from "./Counsel.tsx";
-import { Seats } from "./Empire.tsx";
 import { Graphs } from "./Graphs.tsx";
 import { MapView, type MapHandle } from "./MapView.tsx";
 import { Overview } from "./Overview.tsx";
 import { Chronicle, Moment } from "./Panels.tsx";
+import { Ranks } from "./Ranks.tsx";
 import { Reins } from "./Reins.tsx";
+import { Status, Waiting, Won } from "./Status.tsx";
 import { Talk, isTalk } from "./Talk.tsx";
 import { Timeline } from "./Timeline.tsx";
 import type { Open } from "./words.tsx";
 
-type Tab = "chronicle" | "talk" | "graphs" | "empires";
-const hourName = (tick: number) => { const p = dayPhase(tick); return p < 0.05 ? "dawn" : p < 0.2 ? "morning" : p < 0.3 ? "midday" : p < 0.45 ? "afternoon" : p < 0.56 ? "dusk" : "night"; };
+type Tab = "story" | "letters" | "charts" | "empires";
+const TABS: [Tab, string, string][] = [["empires", "Empires", "people"], ["story", "Story", "book"], ["letters", "Letters", "talk"], ["charts", "Charts", "chart"]];
+/** Tiles from top to bottom in the view from straight above a town. */
+const TOWN = 32;
 
-export function MatchPage({ store, initial = null, leave, invites = [] }: { store: MatchStore; initial?: Open; leave: () => void; invites?: string[] }) {
+/**
+ * The battle on screen. It opens with the map, a list of the empires and the way home; everything
+ * else stays out of sight until somebody asks for it.
+ */
+export function MatchPage({ store, initial = null, leave, invites = [], mine = -1 }: { store: MatchStore; initial?: Open; leave: () => void; invites?: string[]; mine?: number }) {
   useMatch(store);
   const map = useRef<MapHandle | null>(null), extra = useRef<Partial<Scene>>({}), room = useRef<HTMLDivElement>(null);
   const point = useRef<((kind: "down" | "move" | "up" | "context", x: number, y: number, e: PointerEvent | MouseEvent) => boolean) | null>(null), pick = useRef<((x: number, y: number) => void) | null>(null);
-  const [follow, setFollow] = useState(true), [eyes, setEyes] = useState(-1), [open, setOpen] = useState<Open>(initial), [tab, setTab] = useState<Tab>("chronicle"), [sheet, setSheet] = useState(false), [all, setAll] = useState(false), [heard, setHeard] = useState(0);
+  const [follow, setFollow] = useState(mine < 0), [eyes, setEyes] = useState(-1), [open, setOpen] = useState<Open>(initial), [tab, setTab] = useState<Tab | null>(null), [watch, setWatch] = useState(mine), [all, setAll] = useState(false), [heard, setHeard] = useState(0);
   useEffect(() => store.start(), [store]);
-  const playing = store.playingSeat;
-  // A player starts at home, holding the camera, and sees only what its own people see.
+  const playing = store.playingSeat, ready = !!store.config && store.ready, w = ready ? store.world : null;
+
+  /** From above, over a town: the watched empire's, else your own, else whichever is nearest. */
+  const home = (p = playing ? store.seat : watch >= 0 ? watch : store.mine[0] ?? -1) => {
+    const m = map.current, now = store.world; if (!m || !now) return;
+    let at = p >= 0 ? townOf(now, p) : null;
+    if (!at) for (const q of now.players) { const t = q.alive && townOf(now, q.id); if (t && (!at || Math.hypot(t.x - m.cam.x, t.y - m.cam.y) < Math.hypot(at.x - m.cam.x, at.y - m.cam.y))) at = t; }
+    setFollow(false); if (at) m.bird(at.x, at.y, TOWN);
+  };
+  const whole = () => { setFollow(false); map.current?.bird(0, 0); };
+  const choose = (p: number) => { if (tab === "empires") setTab(null); if (p === watch) { setWatch(-1); return; } setWatch(p); home(p); };
+  const act = useRef({ home, whole }); act.current = { home, whole };
   useEffect(() => {
-    if (!playing || !store.ready) return;
-    setFollow(false);
-    const h = store.head.w.starts[store.seat];
-    const id = setTimeout(() => map.current?.look(h.x, h.y, (map.current.renderer?.height ?? 800) / 24), 60);
+    const keys = (e: KeyboardEvent) => {
+      if ((e.target as HTMLElement).closest("input, textarea, select") || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
+      const k = e.key.toLowerCase();
+      if (k === "h") act.current.home(); else if (k === "f") setFollow((v) => !v); else if (k === "m") act.current.whole(); else if (k === "escape") { setOpen(null); setTab(null); } else return;
+      e.preventDefault();
+    };
+    addEventListener("keydown", keys);
+    return () => removeEventListener("keydown", keys);
+  }, []);
+  // Whoever has a town of their own starts above it.
+  useEffect(() => {
+    if (!ready || (!playing && mine < 0)) return;
+    const id = setTimeout(() => act.current.home(), 60);
     return () => clearTimeout(id);
-  }, [playing, store.ready]);
+  }, [playing, ready, mine]);
+
   const show = (o: Open) => {
-    setOpen(o); setSheet(true);
+    setOpen(o);
     const e = o?.event ? store.head.w.events[o.event - 1] : null;
     if (e) { if (Math.abs(store.t - e.tick) > 8 * TPS) store.seek(e.tick); setFollow(true); }
   };
-  const turn = (t: Tab) => { setSheet(!(sheet && tab === t && !open)); setTab(t); setOpen(null); };
-
-  const ready = !!store.config && store.ready, w = ready ? store.world : null;
+  const details = (p: number) => { if (w) show({ event: 0, decision: store.log.findLast((d) => d.player === p && d.tick <= w.tick && !!d.intent)?.id ?? 0, player: p }); };
+  const turn = (t: Tab) => { setTab(tab === t && !open ? null : t); setOpen(null); };
   const words = useMemo(() => w?.events.filter(isTalk).length ?? 0, [w?.events.length, w]);
-  useEffect(() => { if (tab === "talk" && !open) setHeard(words); }, [tab, open, words]);
-  if (store.link === "missing") return <main className="notice"><h1>No such match</h1><p>The link may be mistyped, or the match was never started.</p><button className="pill" onClick={leave}>Go to the arena</button></main>;
+  useEffect(() => { if (tab === "letters" && !open) setHeard(words); }, [tab, open, words]);
+  if (store.link === "missing") return <main className="notice"><h1>No such battle</h1><p>The link may be mistyped, or the battle is long over.</p><button className="pill" onClick={leave}>Go to the front page</button></main>;
 
-  const names = w?.players.map((p) => p.name) ?? [], date = calendar(w?.tick ?? 0);
-  const mark = open?.event ? store.head.w.events[open.event - 1] ?? null : null, sight = playing ? store.seat : eyes;
+  const names = w?.players.map((p) => p.name) ?? [], mark = open?.event ? store.head.w.events[open.event - 1] ?? null : null, sight = playing ? store.seat : eyes;
   const near = w && mark && Math.abs(w.tick - mark.tick) < 25 * TPS ? mark : null;
-  const news = w && [...w.events].reverse().find((e) => e.weight === 3 && store.mayKnow(e) && w.tick - e.tick < 7 * TPS && e.type !== "begin");
-  const chosen = open && !open.event ? open.player : -1;
+  const news = w && [...w.events].reverse().find((e) => e.weight === 3 && store.mayKnow(e) && w.tick - e.tick < 7 * TPS && e.type !== "begin" && e.type !== "victory");
+  const waiting = store.startsAt > 0 && w?.tick === 0, panel = open ? "moment" : tab;
+  /** A press on or near a town chooses its empire. */
+  const press = (x: number, y: number) => {
+    if (playing) { if (store.live) pick.current?.(x, y); return; }
+    const m = map.current; if (!m || !w) return;
+    let best = -1, bd = Math.max(5, 46 / m.cam.z);
+    for (const p of w.players) { const t = p.alive && townOf(w, p.id); if (!t) continue; const d = Math.hypot(t.x - x, t.y - y); if (d < bd) { bd = d; best = p.id; } }
+    if (best >= 0 && best !== watch) setWatch(best);
+  };
   return (
-    <main className={`match${playing ? " playing" : ""}${sheet ? " sheet" : ""}`} data-tab={open ? "moment" : tab}>
-      <MapView store={store} handle={map} follow={follow} onFree={() => setFollow(false)} eyes={sight} mark={near} extra={extra} room={room} onPoint={(k, x, y, e) => (playing && store.live ? point.current?.(k, x, y, e) ?? false : false)} onPick={(x, y) => { if (playing && store.live) pick.current?.(x, y); }} />
-      {!w ? <Notice title={store.config ? "Rebuilding the match" : "Riding to the field"}>{store.config ? `Replaying every decision so far: ${hms((store.head?.w.tick ?? 0) / TPS)} of ${hms(store.target / TPS)}.` : "Connecting."}</Notice> : <div className="hud">
-        <button className="wordmark" onClick={leave} title="Back to the arena">LLM Empires</button>
-        <div className="date"><b>{date.day} {date.name}, year {date.year}</b><span>{hourName(w.tick)}, {hms(w.tick / TPS)} of {hours(w.setup.timeLimit / 60)}</span></div>
-        <Tools map={map} follow={follow} setFollow={setFollow} playing={playing} />
-        <Seats store={store} names={names} chosen={chosen} open={(p) => (chosen === p ? setOpen(null) : show({ event: 0, decision: store.log.findLast((d) => d.player === p && d.tick <= w.tick && !!d.intent)?.id ?? 0, player: p }))} />
-        <Overview store={store} map={map} eyes={sight} onFree={() => setFollow(false)} />
-        <div className="centre" ref={room}>
+    <main className={`match${playing ? " playing" : ""}${panel ? " with-panel" : ""}`} data-panel={panel ?? ""}>
+      <MapView store={store} handle={map} follow={follow} focus={watch} onFree={() => setFollow(false)} eyes={sight} mark={near} extra={extra} room={room} onPoint={(k, x, y, e) => (playing && store.live ? point.current?.(k, x, y, e) ?? false : false)} onPick={press} />
+      {!w ? <Notice title={store.config ? "Catching up" : "Riding to the field"}>{store.config ? `Playing through what has happened so far: ${hms((store.head?.w.tick ?? 0) / TPS)} of ${hms(store.target / TPS)}.` : "Connecting."}</Notice> : <div className="hud">
+        <button className="wordmark" onClick={leave} title="Back to the front page">LLM Empires</button>
+        <Status store={store} />
+        <nav className="tabs" aria-label="More about this battle">{TABS.map(([k, label, icon]) => <button key={k} className={`btn tab-${k}`} aria-pressed={!open && tab === k} onClick={() => turn(k)}><Icon name={icon} size={16} /><span>{label}</span>{k === "letters" && words > heard && tab !== k && <i className="fresh" aria-label="new" />}</button>)}<Picture /></nav>
+        <Ranks store={store} names={names} chosen={watch} own={playing ? store.seat : mine} choose={choose} details={details} />
+        <div className="room" ref={room} aria-hidden="true" />
+        <div className="centre">
           {!playing && eyes >= 0 && <p className="note"><Shield p={eyes} size={17} />Only what {names[eyes]} can see <button className="quiet" onClick={() => setEyes(-1)}><Icon name="close" size={14} />Show all</button></p>}
           {store.link === "lost" && <p className="note bad" role="status">Connection lost. Reconnecting.</p>}
           {store.desync && <p className="note bad" role="alert">This view no longer matches the arena. Reload the page to rebuild it.</p>}
           {invites.length > 0 && w.tick < 120 * TPS && <Invites links={invites} />}
-          {news && (eyes < 0 || playing) && <p className="cry" key={news.id}><Parts parts={store.tell(news)} names={names} /></p>}
+          {waiting ? <Waiting store={store} enter={() => go("/enter")} /> : news && (eyes < 0 || playing) && <p className="cry" key={news.id}><Parts parts={store.tell(news)} names={names} /></p>}
           <span className="gap" />
+          <Won store={store} names={names} ask={details} leave={leave} />
           {playing && store.live ? <Reins store={store} map={map} extra={extra} point={point} pick={pick} /> : <Counsel store={store} names={names} />}
+          <div className="dock" role="toolbar" aria-label="Move around the map">
+            <button onClick={() => home()} title="See your village from above"><Icon name="home" />Home<kbd>H</kbd></button>
+            {!playing && <button aria-pressed={follow} onClick={() => setFollow(!follow)} title="The camera goes where things happen"><Icon name="target" />Follow<kbd>F</kbd></button>}
+            <button onClick={whole} title="See the whole map"><Icon name="whole" />Map<kbd>M</kbd></button>
+            <button className="round" aria-label="Zoom out" onClick={() => map.current?.zoom(1 / 1.5)}><Icon name="minus" /></button><button className="round" aria-label="Zoom in" onClick={() => map.current?.zoom(1.5)}><Icon name="plus" /></button>
+          </div>
         </div>
-        <section className="panel">
-          <nav className="tabs" aria-label="Panels">{([["empires", "Empires"], ["chronicle", "Chronicle"], ["talk", "Talk"], ["graphs", "Graphs"]] as const).map(([k, label]) => <button key={k} className={`tab-${k}`} aria-pressed={!open && tab === k} onClick={() => turn(k)}>{label}{k === "talk" && words > heard && <i className="fresh" aria-label="new" />}</button>)}</nav>
-          <div className="body">{open ? <Moment store={store} names={names} open={open} setOpen={setOpen} eyes={eyes} setEyes={setEyes} /> : tab === "talk" ? <Talk store={store} names={names} open={show} /> : tab === "graphs" ? <Graphs store={store} names={names} /> : <Chronicle store={store} names={names} open={show} all={all} setAll={setAll} />}</div>
-        </section>
+        {panel && panel !== "empires" && <section className="panel">
+          <header><h2>{open ? (open.event ? "What happened" : "Empire") : TABS.find(([k]) => k === tab)![1]}</h2><button className="icon-btn" aria-label="Close" onClick={() => { setOpen(null); if (!open) setTab(null); }}><Icon name="close" /></button></header>
+          <div className="body">{open ? <Moment store={store} names={names} open={open} setOpen={setOpen} eyes={eyes} setEyes={setEyes} /> : tab === "letters" ? <Talk store={store} names={names} open={show} /> : tab === "charts" ? <Graphs store={store} names={names} watch={watch} /> : <Chronicle store={store} names={names} open={show} all={all} setAll={setAll} only={watch} />}</div>
+        </section>}
         <Timeline store={store} open={show} />
+        <Overview store={store} map={map} eyes={sight} focus={watch} onFree={() => setFollow(false)} />
       </div>}
     </main>
   );
@@ -80,7 +122,7 @@ export function MatchPage({ store, initial = null, leave, invites = [] }: { stor
 
 const QUALITY: [Quality, string, string][] = [["auto", "Auto", "Follows your screen, and draws fewer pixels if the computer struggles."], ["hd", "1080p", "Lighter work for older computers and laptops on battery."], ["uhd", "4K", "Every pixel of a large screen. Wants a strong graphics card."]];
 
-function Tools({ map, follow, setFollow, playing }: { map: { current: MapHandle | null }; follow: boolean; setFollow: (v: boolean) => void; playing: boolean }) {
+function Picture() {
   const [open, setOpen] = useState(false), v = useSettings(), box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -89,14 +131,13 @@ function Tools({ map, follow, setFollow, playing }: { map: { current: MapHandle 
     return () => { removeEventListener("pointerdown", away); removeEventListener("keydown", away); };
   }, [open]);
   return (
-    <div className="tools" ref={box}>
-      {!playing && <button className="btn small" aria-pressed={follow} onClick={() => setFollow(!follow)}><Icon name="target" size={16} />Follow the action</button>}
-      <button className="icon-btn" aria-label="Zoom in" onClick={() => map.current?.zoom(1.4)}><Icon name="plus" /></button><button className="icon-btn" aria-label="Zoom out" onClick={() => map.current?.zoom(1 / 1.4)}><Icon name="minus" /></button>
-      <button className="icon-btn" aria-label="Face north" title="Face north. Right-drag, or Q and E, turn the view." onClick={() => map.current?.turn()}><Icon name="north" /></button>
-      <button className="icon-btn" aria-label="Picture" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="tune" /></button>
+    <div className="picture" ref={box}>
+      <button className="icon-btn" aria-label="Picture and keys" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="tune" /></button>
       {open && <div className="pop"><h3>Picture</h3>
         <div role="radiogroup" aria-label="Picture quality">{QUALITY.map(([k, label, line]) => <button key={k} role="radio" aria-checked={v.quality === k} onClick={() => setSettings({ quality: k })}><b>{label}</b><small>{line}</small></button>)}</div>
-        <label className="check"><input type="checkbox" checked={v.names} onChange={(e) => setSettings({ names: e.target.checked })} />Names on the map</label></div>}
+        <label className="check"><input type="checkbox" checked={v.names} onChange={(e) => setSettings({ names: e.target.checked })} />Names on the map</label>
+        <h3>Moving around</h3>
+        <dl className="keys"><div><dt>Drag, or W A S D</dt><dd>move</dd></div><div><dt>Wheel, or + and −</dt><dd>zoom</dd></div><div><dt>Right-drag, or Q and E</dt><dd>turn</dd></div><div><dt>H</dt><dd>home, from above</dd></div><div><dt>F</dt><dd>follow the action</dd></div><div><dt>M</dt><dd>whole map</dd></div></dl></div>}
     </div>
   );
 }

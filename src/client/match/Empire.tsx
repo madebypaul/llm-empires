@@ -3,39 +3,12 @@ import { aftermath } from "../../engine/causes.ts";
 import { describeCondition, force } from "../../engine/chronicle.ts";
 import { RES, TPS, UNITS, isMilitary } from "../../engine/rules.ts";
 import type { DecisionRecord, World } from "../../engine/types.ts";
-import { impression } from "../../engine/vitals.ts";
 import type { MatchStore } from "../store.ts";
-import { Icon, Level, Name, Shield, Tell, hms, tint, useMatch, whole } from "../ui.tsx";
+import { Icon, Name, Shield, Tell, hms, tint, useMatch, whole } from "../ui.tsx";
 import { Ore } from "./goods.tsx";
 import { Decision, at, cap, maker, orders, stop, type Open } from "./words.tsx";
 
 const pactsOf = (w: World, p: number) => w.pacts.filter((t) => t.a === p || t.b === p).map((t) => ({ ...t, with: t.a === p ? t.b : t.a }));
-
-/** The four empires down the left side, always in the same order, with everything that is measured about them. */
-export function Seats({ store, names, chosen, open }: { store: MatchStore; names: string[]; chosen: number; open: (p: number) => void }) {
-  useMatch(store);
-  const w = store.world, renown = w.players.map((p) => store.view.renown(p.id)), top = Math.max(...renown), sole = renown.filter((v) => v === top).length === 1;
-  return (
-    <section className="seats" aria-label="Empires">
-      {w.players.map((pl) => {
-        const p = pl.id, latest = store.log.findLast((d) => d.player === p && d.tick <= w.tick && (d.intent || d.error));
-        const secret = store.playingSeat && p !== store.seat, thinking = store.live && store.thinking.includes(p) && !store.over;
-        const people = w.units.filter((u) => u.owner === p).length;
-        return (
-          <button key={p} className={`seat${pl.alive ? "" : " out"}`} style={tint(p)} aria-pressed={chosen === p} disabled={secret} onClick={() => open(p)}>
-            <span className="seat-top"><Shield p={p} size={26} /><b>{names[p]}</b>{renown[p] === top && sole && <span className="who-leads" title="In the lead"><Icon name="renown" size={17} /></span>}<strong>{whole(renown[p])}<small> renown</small></strong></span>
-            {!pl.alive ? <span className="seat-say">Out of the match.</span> : secret ? <span className="seat-say">{w.players[store.seat].met[p] > 0 ? `Seems ${impression(w.players[store.seat], pl)}.` : "You have not met its people yet."}</span> : <>
-              <span className="seat-levels"><Level stat="health" value={pl.vitals.health} /><Level stat="happiness" value={pl.vitals.happiness} /></span>
-              <span className="seat-facts"><span title="Wealth: everything in its stores, counted in gold"><Icon name="wealth" size={15} />{whole(pl.vitals.wealth)}</span><span title="Power: soldiers, walls and forged gear"><Icon name="power" size={15} />{whole(pl.vitals.power)}</span><span title="People"><Icon name="people" size={15} />{people}</span>
-                {pactsOf(w, p).map((t) => <span key={t.with} className="pact" title={`${t.kind === "peace" ? "At peace" : "Allied"} with ${names[t.with]}`}><Icon name="peace" size={15} /><Shield p={t.with} size={12} /></span>)}</span>
-              <span className="seat-say">{thinking && !latest ? "Thinking" : latest?.error ? latest.error : latest?.intent ? stop(cap(latest.intent)) : p === store.seat ? "Under your command." : "No orders yet."}{thinking && <i className="dots" aria-label="thinking"><i /></i>}</span>
-            </>}
-          </button>
-        );
-      })}
-    </section>
-  );
-}
 
 /** A thin line of one measure over the whole match so far. */
 function Spark({ values }: { values: number[] }) {
@@ -61,7 +34,7 @@ export function Empire({ store, names, player, d, setOpen, seek, eyes, setEyes }
   const pacts = pactsOf(w, player);
   return (
     <div className="empire" style={tint(player)}>
-      <h2><Shield p={player} size={32} /><span>{names[player]}<small>{maker(store, player)}{seat.kind === "bot" ? `. ${PERSONAS[seat.persona].line.replace("Scripted. ", "")}` : ""}</small></span></h2>
+      <h2><Shield p={player} size={32} /><span>{names[player]}<small>{maker(store, player)}{seat.kind === "bot" && !pl.guest ? `. ${PERSONAS[seat.persona].line.replace("Scripted. ", "")}` : ""}</small></span></h2>
       {pl.path && <p className="path"><b>The path of {pl.path.name}.</b> {pl.path.why ? stop(cap(pl.path.why)) : ""}</p>}
       <ul className="vitals">{rows.map(([icon, label, value, line]) => <li key={icon}><Icon name={icon} size={17} /><span>{label}</span><Spark values={line} /><b>{value}</b></li>)}</ul>
       <p className="stores">{RES.map((r) => <span key={r} title={cap(r)}><Ore r={r} /><b>{whole(Math.floor(pl.res[r]))}</b><span className="sr"> {r}</span></span>)}</p>

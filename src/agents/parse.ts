@@ -128,8 +128,9 @@ export function extractJson(text: string): unknown {
   throw new Error(cut ? "The reply was cut off before its JSON object closed" : "The reply held no JSON object");
 }
 
-export function parseReply(text: string): ParsedReply {
-  const o = extractJson(text) as Record<string, unknown>;
+export const parseReply = (text: string): ParsedReply => readReply(extractJson(text) as Record<string, unknown>);
+
+export function readReply(o: Record<string, unknown>): ParsedReply {
   const s = (k: string, n: number) => (typeof o[k] === "string" ? (o[k] as string).trim().slice(0, n) : "");
   return { reasoning: s("reasoning", 1400), intent: s("intent", 160), expect: s("expect", 240), notes: s("notes", 900), reply: s("reply", 600), ...parseCommands(o.commands) };
 }

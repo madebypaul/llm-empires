@@ -1,3 +1,4 @@
+import { nextRing } from "../../engine/blight.ts";
 import { BUILDINGS, SIZE, TECHS, TPS, UNITS, isBoat, isMilitary } from "../../engine/rules.ts";
 import type { Building, GameEvent, Unit, World } from "../../engine/types.ts";
 import { TINCTURES, drawShield } from "./palette.ts";
@@ -59,6 +60,7 @@ export class Overlay {
     c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
     const room = this.room = s.room ?? [0, 0, W, H];
     const on = (x: number, y: number, m = 60) => x > -m && y > -m && x < W + m && y < H + m;
+    this.ring(w, at, now);
     if (s.labels !== false) {
       const kept: number[][] = [];
       if (z <= 30) for (const p of w.players) { const h = p.alive && seat(w, p.id); if (!h) continue; const [x, y, ok] = at(h.x, h.y, this.over(h.type)); if (ok) kept.push([x - 62, y - 34, x + 62, y + 40]); }
@@ -90,7 +92,7 @@ export class Overlay {
     if (s.ghost) { const g = s.ghost, q = [at(g.x, g.y), at(g.x + g.w, g.y), at(g.x + g.w, g.y + g.h), at(g.x, g.y + g.h)]; c.beginPath(); q.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); c.fillStyle = g.ok ? "rgba(190,235,150,.42)" : "rgba(240,96,66,.45)"; c.fill(); c.strokeStyle = CREAM; c.lineWidth = 1.5; c.stroke(); }
     if (s.drag) { const { x, y, x2, y2 } = s.drag; c.fillStyle = "rgba(255,248,234,.12)"; c.strokeStyle = CREAM; c.lineWidth = 1.5; c.fillRect(x, y, x2 - x, y2 - y); c.strokeRect(x, y, x2 - x, y2 - y); }
 
-    if (s.labels !== false) { this.banners(w, z, at, see, on, folk); this.seats(w, z, at, vis, on); }
+    if (s.labels !== false) { this.banners(w, z, at, see, on, folk); this.seats(w, z, at, vis, on, s.focus ?? -1); }
     if (s.voices !== false) this.voices(w, z, s, at, on, now);
   }
 
@@ -100,7 +102,7 @@ export class Overlay {
   }
 
   private places(w: World, z: number, vis: Uint8Array | null, at: Project, on: (x: number, y: number) => boolean, W: number, taken: number[][], [L, T, R, B]: number[]) {
-    const c = this.c, px = Math.max(14, Math.min(25, 11 + z * 0.36)), room = W < 620 ? 7 : z < 7 ? 14 : 26;
+    const c = this.c, px = Math.max(14, Math.min(25, 11 + z * 0.36)), room = taken.length + (W < 620 ? 3 : z < 9 ? 0 : 9);
     c.textAlign = "center"; c.textBaseline = "middle"; c.shadowColor = "rgba(20,10,26,.85)";
     for (const p of [...w.places].sort((a, b) => b.size - a.size || a.x - b.x)) {
       if (taken.length >= room) break;
@@ -128,15 +130,40 @@ export class Overlay {
   private banners(w: World, z: number, at: Project, see: (u: Unit) => boolean, on: (x: number, y: number) => boolean, folk: number) {
     for (const g of companies(w, see)) { const [x, y, ok] = at(g.x, g.y, folk * 1.4 + 0.3); if (ok && on(x, y) && this.clear(x, y - 16, 20)) this.plate(x, y - 16, g.owner, z > 20 && g.name ? `${g.units.length}  ${g.name}` : String(g.units.length), 13.5); }
   }
-  private seats(w: World, z: number, at: Project, vis: Uint8Array | null, on: (x: number, y: number) => boolean) {
+  /** Names of the empires over their towns. Where two would overlap, the lesser one keeps only its arms. */
+  private seats(w: World, z: number, at: Project, vis: Uint8Array | null, on: (x: number, y: number) => boolean, focus: number) {
     if (z > 30) return;
-    for (const p of w.players) { if (!p.alive) continue; const s = seat(w, p.id); if (!s || (vis && !vis[Math.floor(s.y) * SIZE + Math.floor(s.x)])) continue; const [x, y, ok] = at(s.x, s.y, this.over(s.type)); if (ok && on(x, y) && this.clear(x, y - 14, 50)) this.plate(x, y - 14, p.id, p.name, 14.5); }
+    const c = this.c, taken: number[][] = [], order = w.players.filter((p) => p.alive).sort((a, b) => Number(b.id === focus) - Number(a.id === focus) || b.vitals.power + b.vitals.wealth - a.vitals.power - a.vitals.wealth);
+    for (const p of order) {
+      const s = seat(w, p.id); if (!s || (vis && !vis[Math.floor(s.y) * SIZE + Math.floor(s.x)])) continue;
+      const [x, y0, ok] = at(s.x, s.y, this.over(s.type)), y = y0 - 14; if (!ok || !on(x, y) || !this.clear(x, y, 20)) continue;
+      const f = p.id === focus ? 16 : z < 8 ? 13 : 14.5; c.font = `650 ${f}px ${TEXT}`;
+      const half = (c.measureText(p.name).width + f * 1.05 + 17) / 2 + 3, box = [x - half, y - f / 2 - 7, x + half, y + f / 2 + 7];
+      if (this.clear(x, y, half) && !taken.some((t) => box[0] < t[2] && box[2] > t[0] && box[1] < t[3] && box[3] > t[1])) { taken.push(box); this.plate(x, y, p.id, p.name, f); } else if (!taken.some((t) => x + 9 > t[0] && x - 9 < t[2] && y + 10 > t[1] && y - 10 < t[3])) drawShield(c, p.id, x - 8, y - 9, 16, 18.5, 1);
+    }
+  }
+
+  /** The ring the blight will close to next, drawn on the ground before it gets there. */
+  private ring(w: World, at: Project, now: number) {
+    const n = nextRing(w.blight, w.tick), c = this.c; if (!n) return;
+    const steps = Math.max(60, Math.min(220, Math.round(n.r * 3))), line = () => {
+      c.beginPath(); let pen = false;
+      for (let i = 0; i <= steps; i++) {
+        const a = (i / steps) * Math.PI * 2, X = n.x + Math.cos(a) * n.r, Y = n.y + Math.sin(a) * n.r, [x, y, ok] = at(X, Y, 0.25);
+        if (!ok || x < -4000 || x > 8000 || y < -4000 || y > 8000) { pen = false; continue; }
+        if (pen) c.lineTo(x, y); else c.moveTo(x, y); pen = true;
+      }
+      c.stroke();
+    };
+    c.save(); c.lineCap = "round"; c.strokeStyle = `${SHADE}.55)`; c.lineWidth = 5; line();
+    c.strokeStyle = CREAM; c.lineWidth = 2.4; c.setLineDash([12, 10]); c.lineDashOffset = -now * 9; line(); c.restore();
   }
 
   /** Words over the speaker's seat, and a bird that carries them to the one they are meant for. */
   private voices(w: World, z: number, s: Scene, at: Project, on: (x: number, y: number) => boolean, now: number) {
     const c = this.c, said: GameEvent[] = [], [L, T, R, B] = this.room;
     for (let i = w.events.length - 1; i >= 0 && w.tick - w.events[i].tick < 13 * TPS; i--) { const e = w.events[i]; if (VOICE.has(e.type) && spoken(e) && (s.eyes < 0 || e.owner === s.eyes || e.other === s.eyes || e.other < 0) && !said.some((o) => o.owner === e.owner)) said.push(e); }
+    if ((s.focus ?? -1) >= 0) said.sort((a, b) => Number(b.owner === s.focus || b.other === s.focus) - Number(a.owner === s.focus || a.other === s.focus));
     for (const e of said) if (!this.born.has(e.id)) this.born.set(e.id, now - (w.tick - e.tick) / TPS);
     if (this.born.size > 200) this.born.clear();
     const boxes: number[][] = [];
@@ -158,7 +185,7 @@ export class Overlay {
       if (lines.length < 3) lines.push(line); else lines[2] = `${lines[2].replace(/[.,;:!?]?$/, "")}…`;
       const bw = Math.max(...lines.map((l) => c.measureText(l).width)) + 26, bh = lines.length * 19 + 15, bx = Math.max(L + 8, Math.min(R - bw - 8, x - bw / 2)); let by = Math.max(T + 6, y - bh - (z > 30 ? 10 : 34));
       for (const b of boxes) if (bx < b[2] && bx + bw > b[0] && by < b[3] && by + bh > b[1]) by = b[1] - bh - 6;
-      if (by < T || by + bh > B) continue; boxes.push([bx, by, bx + bw, by + bh]);
+      if (by < T || by + bh > B || boxes.length >= 3) continue; boxes.push([bx, by, bx + bw, by + bh]);
       c.globalAlpha = Math.max(0, fade); c.fillStyle = `${SHADE}.82)`; c.beginPath(); c.roundRect(bx, by, bw, bh, 12); c.fill(); const tx = Math.max(bx + 16, Math.min(bx + bw - 16, x)); c.beginPath(); c.moveTo(tx - 6, by + bh - 0.5); c.lineTo(tx + 6, by + bh - 0.5); c.lineTo(tx, by + bh + 8); c.fill();
       c.fillStyle = CREAM; lines.forEach((l, i) => c.fillText(l, bx + 13, by + 22 + i * 19)); c.globalAlpha = 1;
     }

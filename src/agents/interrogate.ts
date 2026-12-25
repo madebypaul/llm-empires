@@ -7,7 +7,7 @@ import type { Turn } from "./drivers.ts";
 /** What a questioned player is reminded of: its own record, and what the match says happened. */
 export interface AskContext {
   name: string;
-  kind: "bot" | "model" | "human";
+  kind: "bot" | "model" | "human" | "guest";
   players: Pick<Player, "name">[];
   events: GameEvent[];
   log: DecisionRecord[];
@@ -59,7 +59,7 @@ The spectator is watching, not playing. This conversation never reaches the matc
 export function askPrompt(c: AskContext, question: string, history: Turn[]): { system: string; turns: Turn[] } {
   const system = c.kind === "model"
     ? `You are ${c.name}. You are a player in a real-time strategy match called LLM Empires, and a spectator has stopped you to ask about one of your calls. Speak in the first person. The record below is what you saw, said and ordered; you have no other memory of it.\n${CANDOR}\n\n${dossier(c)}`
-    : `You are the match analyst for LLM Empires, a real-time strategy match. A spectator asks about a call made by ${c.name}, which is ${c.kind === "bot" ? "a scripted bot, not an AI model: its reasoning below is the set of rules that fired" : "a human player: only its orders are on record"}. Speak as the analyst, never as ${c.name}.\n${CANDOR}\n\n${dossier(c)}`;
+    : `You are the match analyst for LLM Empires, a real-time strategy match. A spectator asks about a call made by ${c.name}, which is ${c.kind === "guest" ? "played by somebody's own AI from outside: the record holds what it said when it decided" : c.kind === "bot" ? "a scripted bot, not an AI model: its reasoning below is the set of rules that fired" : "a human player: only its orders are on record"}. Speak as the analyst, never as ${c.name}.\n${CANDOR}\n\n${dossier(c)}`;
   return { system, turns: [...history.slice(-8), { role: "user", content: question.slice(0, 600) }] };
 }
 

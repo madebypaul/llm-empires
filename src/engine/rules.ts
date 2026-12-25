@@ -2,8 +2,12 @@ import type { BuildingType, Res, Stock, Tech, UnitType } from "./types.ts";
 
 /** Simulation ticks per second. Every duration in the engine is in ticks. */
 export const TPS = 5;
-/** Width and height of the map in tiles. Any even size from 96 up works. */
-export const SIZE = 160;
+/** Width and height of the map in tiles. The starts in map.ts are laid out for this size. */
+export const SIZE = 256;
+/** Raised whenever the rules change so much that older matches can no longer be replayed. */
+export const ENGINE = 2;
+/** Empires on one map. */
+export const MAX_SEATS = 16;
 export const ticks = (seconds: number) => Math.round(seconds * TPS);
 
 export const RES: Res[] = ["food", "wood", "stone", "iron", "gold"];
@@ -214,10 +218,17 @@ export const drownChance = (t: UnitType, techs: readonly Tech[]) =>
 
 // ---------------------------------------------------------------- time
 
-/** A day and a night of light last 24 minutes. Matches begin at dawn. */
+/** A day and a night last 24 minutes, and the night is the short part. Matches begin in the morning. */
 export const DAY_TICKS = 24 * 60 * TPS;
+/** How far into the day a match begins, and how much of a day and night is day. */
+const MORNING = 0.1, DAY = 0.74;
+/** Ticks into every 24 minutes at which the sun rises and sets. */
+export const SUNRISE = Math.round(DAY_TICKS * (1 - MORNING)), SUNSET = Math.round(DAY_TICKS * (DAY - MORNING));
 /** 0 dawn, 0.25 noon, 0.5 dusk, 0.75 midnight. */
-export const dayPhase = (tick: number) => (tick % DAY_TICKS) / DAY_TICKS;
+export const dayPhase = (tick: number) => {
+  const t = (tick / DAY_TICKS + MORNING) % 1;
+  return t < DAY ? (t / DAY) * 0.5 : 0.5 + ((t - DAY) / (1 - DAY)) * 0.5;
+};
 const ease = (v: number) => { const c = Math.max(0, Math.min(1, v)); return c * c * (3 - 2 * c); };
 /** 1 in full day, 0 in full night, changing smoothly around dawn and dusk. */
 export const daylight = (tick: number) => {

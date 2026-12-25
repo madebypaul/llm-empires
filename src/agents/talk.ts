@@ -426,7 +426,10 @@ const aggrieved = (r: Rival) => r.wronged >= 0 && r.wronged < 600;
 
 export function talk(o: Observation, m: TalkMemory, mind: Mind): { commands: Command[]; why: string[] } {
   const commands: Command[] = [], why: string[] = [], now = o.seconds, seed = o.me.id * 7 + Math.floor(now / 10);
-  const alive = o.rivals.filter((r) => r.alive);
+  // In a crowd one talks to neighbours, partners, whoever writes first, and a few names out of the dark.
+  const all = o.rivals.filter((r) => r.alive), dark = Math.floor(now / 600);
+  const alive = all.length < 5 ? all : all.filter((r, i) => (r.met >= 0 && r.met < 900) || r.pact || r.hitYou >= 0 || r.id === mind.prey || mind.wars.includes(r.id) || (i + o.me.id + dark) % 5 === 0
+    || o.offers.some((q) => q.from === r.id) || o.letters.some((l) => l.from === r.id && l.private && !l.answered));
   if (!alive.length) return { commands, why };
   const rival = (id: number) => alive.find((r) => r.id === id);
   const near = o.places.filter((p) => p.kind !== "mountain").sort((a, b) => Math.abs(a.x - o.me.x) + Math.abs(a.y - o.me.y) - Math.abs(b.x - o.me.x) - Math.abs(b.y - o.me.y));
@@ -460,7 +463,7 @@ export function talk(o: Observation, m: TalkMemory, mind: Mind): { commands: Com
     commands.push({ do: "say", text: r.text, ...(r.to >= 0 ? { to: rival(r.to)!.name } : {}), ...(r.reply ? { reply: r.reply } : {}) });
     m.used.push(r.text);
     m.last = now;
-    m.next = now + 70 + nth(seed * 13, 80);
+    m.next = now + (70 + nth(seed * 13, 80)) * (all.length > 8 ? 2.5 : all.length > 4 ? 1.6 : 1);
     why.push(r.why);
     return true;
   };

@@ -13,7 +13,7 @@ export default defineConfig((ctx) => ({
     compatibilityFlags: ["nodejs_compat"],
     entrypoint: "src/worker/index.ts",
     observability: { enabled: true },
-    assets: { notFoundHandling: "single-page-application", runWorkerFirst: ["/api/*"] },
+    assets: { notFoundHandling: "single-page-application", runWorkerFirst: ["/api/*", "/mcp"] },
     env: {
       MATCH: bindings.durableObject({ worker: "llm-empires", exportName: "MatchRoom" }),
       LOBBY: bindings.durableObject({ worker: "llm-empires", exportName: "Lobby" }),

@@ -1,5 +1,5 @@
 import {
-  BUILDINGS, CARRIAGE, CHAIN_COST, CHARGE_MULT, CHARGE_RUN, EXCHANGE_RATE, GALLEY_CAPACITY, HOMELESS_GRACE, HUBS, MAX_PLANS, MAX_POP, OFFER_FOR,
+  BUILDINGS, CARRIAGE, CHAIN_COST, CHARGE_MULT, CHARGE_RUN, EXCHANGE_RATE, GALLEY_CAPACITY, HOMELESS_GRACE, HUBS, MAX_PLANS, MAX_POP, MAX_SEATS, OFFER_FOR,
   PACT_MINUTES, RES, SIZE, SPY_FOR, START_RES, START_VILLAGERS, TECHS, THIEF_LOAD, UNITS, UPKEEP, VITALS, drownChance,
 } from "../engine/rules.ts";
 import type { BuildingType, Stock, Tech, UnitType } from "../engine/types.ts";
@@ -41,6 +41,12 @@ GROUND
 - Population limit: ${BUILDINGS.camp.pop} per camp, ${BUILDINGS.house.pop} per house, ${BUILDINGS.village.pop} per village, ${BUILDINGS.keep.pop} per keep, ${MAX_POP} at most.
 - You see only what your units and buildings see. Big fights elsewhere reach you as horns and smoke.
 
+THE BLIGHT
+- Land dies from the edges of the map inward, in five stages. Each time a ring is announced first, then the blight moves in until only the land inside that ring is alive. The last ring is a small patch.
+- On dead land people sicken every few seconds, walls crumble, nothing grows and nothing can be built or gathered. It is mild at first and deadly at the end.
+- The report always says where the living land ends, which ring comes next, when, and whether your home lies inside it. If it does not, move in good time: send villagers and soldiers ahead, raise a camp or village inside the ring, and carry on from there. An empire that waits until the blight is at the door has left it too late.
+- Everybody is pushed into the same ground, so good places inside the next ring are worth fighting for early.
+
 TIME
 Ten minutes of play are one month; matches begin on 1 March, and two hours are a year. A day and a night together last 24 minutes. At night everyone sees less far and thieves are harder to spot. Farms and berries yield less from late autumn, down to half in the depth of winter. Fish do not mind.
 
@@ -52,14 +58,14 @@ PEOPLE
 
 OTHER EMPIRES
 - Letters travel from the first minute, before you have met. You can write to one rival in private or to everyone. Others read, remember and answer.
-- Peace (usually ${PACT_MINUTES.peace} minutes) means your soldiers leave each other alone and attack orders on each other are refused. An alliance (usually ${PACT_MINUTES.alliance}) also shares what both see. Only one empire wins in the end; allies do not share victory.
+- Peace (usually ${PACT_MINUTES.peace} minutes) means your soldiers leave each other alone and attack orders on each other are refused. An alliance (usually ${PACT_MINUTES.alliance}) also shares what both see. Only one empire wins in the end; allies do not share victory. When the last ring starts to close, every pact ends and no new peace can be made.
 - Offers may carry goods either way and lapse after ${OFFER_FOR / 60} minutes. On acceptance everything changes hands at once. ${pct(1 - CARRIAGE[0])} of traded goods is lost on the road, ${pct(1 - CARRIAGE[1])} if one of you has a market, nothing if both do. A market also exchanges one resource for another at ${pct(EXCHANGE_RATE)} of its value.
 - Anyone can break a pact at any moment. Everybody hears of it, the number of pacts you broke stays next to your name, and your own people think less of you. If the other side was seen wronging you first, the blame is theirs.
 - Thieves carry off up to ${THIEF_LOAD} goods each, gold first. The goods are yours only once the thief is home; a thief who is killed gives them back. A victim learns what is missing, but who took it only if somebody saw. A spy reveals stores, forge work, pacts and intentions for ${SPY_FOR / 60} minutes. Fires burn until villagers repair the building.
 - Soldiers who bring down a camp, village, keep or storehouse carry off a share of everything its owner has.
 
 LOSING AND WINNING
-An empire whose last ${HUBS.join(", ").replace(/, (\w+)$/, " or $1")} falls has ${HOMELESS_GRACE / 60} minutes to raise a new camp. If it cannot, it is out. Win by being the last empire with a home, or by holding the most renown when time runs out. Renown counts buildings, people, forge work, and the value of what you destroyed or carried off.`;
+An empire whose last ${HUBS.join(", ").replace(/, (\w+)$/, " or $1")} falls has ${HOMELESS_GRACE / 60} minutes to raise a new camp. If it cannot, it is out. The last empire standing wins. If several still stand when time runs out, the one with the most renown wins. Renown counts buildings, people, forge work, and the value of what you destroyed or carried off.`;
 }
 
 export const COMMANDS = `COMMANDS (each is a JSON object with "do")
@@ -95,7 +101,7 @@ A plan fires once, the instant its condition is true, even while you are still t
 NAMING UNITS: "archer" = all your archers, "archer:4" = four of them, nearest and least busy first, "idle:villager" = idle ones, "army" = every land soldier, "@name" = a squad, "37" = one unit by id.`;
 
 /** System prompt for a model in a seat. Stable for the whole match so it can be cached. */
-export const playerSystem = (name: string) => `You are ${name}, ruling an empire in LLM Empires: a real-time medieval match on a ${SIZE}x${SIZE} map against rival AI models, bots or people. x runs west to east, y runs north to south. A match lasts one to three hours.
+export const playerSystem = (name: string) => `You are ${name}, ruling an empire in LLM Empires: a real-time medieval battle royale. ${MAX_SEATS} empires, ruled by AI models, bots or people, share a ${SIZE}x${SIZE} map. x runs west to east, y runs north to south. The land dies from the edges inward and drives everyone together, and the last empire standing wins. A battle usually lasts one hour.
 
 THE CLOCK NEVER STOPS. While you read and think, everyone else keeps moving. You are shown the world, you answer, and your orders take effect when your answer arrives. You are usually shown the world again every 15 to 30 seconds, and sooner when you are attacked, a letter or offer arrives, or a plan of yours fires. Walking to a neighbour takes minutes. Because you cannot react in a split second, prepare: ambushes, chains, guards and standing plans act on their own at the right instant.
 

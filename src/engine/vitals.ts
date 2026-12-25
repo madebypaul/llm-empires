@@ -1,6 +1,7 @@
 import {
   HOMELESS_GRACE, HUBS, STRENGTH, TPS, UNITS, UPKEEP, VITALS, harvest, isBoat, isMilitary, isSoldier, ticks, worth,
 } from "./rules.ts";
+import { blightStage, ringAt, within } from "./blight.ts";
 import { tx, ty, type Sim } from "./sim.ts";
 import { spread } from "./path.ts";
 import type { Mood, Player, Unit } from "./types.ts";
@@ -63,15 +64,16 @@ function leave(sim: Sim, p: Player, n: number): Record<string, number> {
 /** Every five seconds: meals, moods, newcomers, departures and the books. `first` only fills in the books. */
 export function tend(sim: Sim, first = false) {
   const w = sim.w, every = (seconds: number) => w.tick % ticks(seconds) === 0;
-  const winter = (1 - harvest(w.tick)) * 2;
+  const winter = (1 - harvest(w.tick)) * 2, ring = blightStage(w.blight, w.tick) ? ringAt(w.blight, w.tick) : null;
   for (const p of w.players) {
     if (!p.alive) { if (every(10)) sample(sim, p, 0); continue; }
-    let workers = 0, soldiers = 0, hurt = 0, army = 0, people = 0;
+    let workers = 0, soldiers = 0, hurt = 0, army = 0, people = 0, doomed = 0;
     let weakest: Unit | undefined;
     for (const u of w.units) {
       if (u.owner !== p.id || u.hp <= 0) continue;
       const max = UNITS[u.type].hp;
       people++;
+      if (ring && !within(ring, u.x, u.y)) doomed++;
       if (isSoldier(u.type)) soldiers++; else workers++;
       if (!isBoat(u.type) && u.type !== "ram") { if (u.hp < max * 0.6) hurt++; if (!weakest || u.hp / max < weakest.hp / UNITS[weakest.type].hp) weakest = u; }
       if (isMilitary(u.type)) army += STRENGTH[u.type]! * (0.4 + (0.6 * u.hp) / max);
@@ -100,7 +102,7 @@ export function tend(sim: Sim, first = false) {
       drift(sim, p, "health", 62, [
         [Math.min(14, meals * 1.4), "food enough for everyone", ""], [-Math.min(60, starved * 0.25), "", "hunger"],
         [-Math.min(25, crowd * 3), "", "too many people under too few roofs"], [hospital ? 14 : 0, "a hospital to go to", ""],
-        [-14 * winter, "", "the winter cold"], [people ? -30 * (hurt / people) : 0, "", "wounds that nobody tends"],
+        [-14 * winter, "", "the winter cold"], [people ? -45 * (doomed / people) : 0, "", "the blight in the air"], [people ? -30 * (hurt / people) : 0, "", "wounds that nobody tends"],
       ]);
       drift(sim, p, "happiness", 52, [
         [Math.min(10, meals), "full stores", ""], [-Math.min(48, starved * 0.3), "", "empty bowls"],
@@ -110,11 +112,22 @@ export function tend(sim: Sim, first = false) {
       ]);
       turnout(sim, p, people, cap, weakest, every);
       if (roofless(sim, p, home, people, queued)) continue;
+      settle(sim, p);
     }
     p.vitals.wealth = Math.floor(worth(p.res) / 2);
     p.vitals.power = Math.round(army * 10 + walls + p.techs.length * 12);
     if (!first && every(10)) sample(sim, p, people);
   }
+}
+
+/** An empire whose people have built themselves a new life elsewhere has its seat there from now on. */
+function settle(sim: Sim, p: Player) {
+  const w = sim.w, b = sim.hub(p.id), was = w.starts[p.id];
+  if (!b || b.done < b.need) return;
+  const x = b.x + Math.floor(b.w / 2), y = b.y + Math.floor(b.h / 2);
+  if ((x - was.x) ** 2 + (y - was.y) ** 2 < 24 * 24) return;
+  w.starts[p.id] = { x, y };
+  sim.emit("moved", p.id, x, y, 2, { place: sim.place(x, y), building: b.type }, { decs: [b.dec] });
 }
 
 function turnout(sim: Sim, p: Player, people: number, cap: number, weakest: Unit | undefined, every: (s: number) => boolean) {

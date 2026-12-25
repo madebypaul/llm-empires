@@ -16,6 +16,10 @@ export interface MatchConfig {
   seats: SeatConfig[];
   /** Started by the arena itself, because nothing else was on. */
   auto?: boolean;
+  /** Anybody's AI may take over a house's empire while the battle is young. */
+  open?: boolean;
+  /** The version of the rules it is played by. */
+  engine?: number;
 }
 
 /**
@@ -36,8 +40,12 @@ export type Wire =
       mine: number[];
       /** A recent world to start from instead of the opening. */
       from?: Jump;
+      /** Milliseconds until the battle begins, while it is still gathering. */
+      waits?: number;
     }
   | { t: "decision"; d: DecisionRecord }
+  /** The battle is still gathering and begins in this many milliseconds. */
+  | { t: "waits"; ms: number }
   /** The world has reached `tick`; every decision for earlier ticks has been sent. */
   | { t: "clock"; tick: number; thinking: number[]; over: boolean; hash?: number };
 
@@ -56,7 +64,8 @@ export interface MatchSummary {
   createdAt: number;
   status: "live" | "over";
   names: string[];
-  kinds: SeatConfig["kind"][];
+  /** "guest" for an empire played by somebody's own AI. */
+  kinds: (SeatConfig["kind"] | "guest")[];
   models: string[];
   map: string;
   minutes: number;
@@ -64,6 +73,11 @@ export interface MatchSummary {
   reason: string;
   seconds: number;
   renown: number[];
+  /** 1 for the winner, 16 for the first of sixteen to fall, 0 while it stands. */
+  places: number[];
+  engine?: number;
+  open?: boolean;
+  startsAt?: number;
   auto?: boolean;
   /** When this was written, in wall clock milliseconds. */
   at?: number;

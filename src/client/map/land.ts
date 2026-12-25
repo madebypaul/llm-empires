@@ -8,7 +8,7 @@ import { N, T, type World } from "../../engine/types.ts";
  */
 
 /** Height samples per tile, and tiles of scenery beyond the edge of the playing field. */
-export const RES = 5;
+export const RES = 4;
 export const RIM = 30;
 export const SPAN = SIZE + RIM * 2;
 export const GRID = SPAN * RES + 1;

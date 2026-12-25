@@ -51,6 +51,8 @@ export class MatchStore {
   thinking: number[] = [];
   link: "connecting" | "open" | "lost" | "missing" = "connecting";
   desync = false;
+  /** When a battle that is still gathering begins, by this page's clock; 0 once it is under way. */
+  startsAt = 0;
   version = 0;
   /** What came of the viewer's own latest orders. */
   replies: string[] = [];
@@ -104,16 +106,33 @@ export class MatchStore {
       this.mine = w.mine;
       this.target = Math.max(this.target, w.tick);
       this.over = w.over;
+      this.startsAt = w.waits ? Date.now() + w.waits : 0;
       this.link = "open";
+      this.muster();
       this.bump();
     } else if (w.t === "decision") {
       this.learn(w.d);
+      this.muster();
+    } else if (w.t === "waits") {
+      this.startsAt = Date.now() + w.ms;
+      this.bump();
     } else {
+      if (w.tick > 0) this.startsAt = 0;
       this.target = w.tick;
       this.thinking = w.thinking;
       this.over = w.over;
       if (w.hash !== undefined) this.hashes.set(w.tick, w.hash);
     }
+  }
+
+  /** Before the first tick, seats still change hands: show who has entered without starting the clock. */
+  private muster() {
+    // Orders for the first moments can arrive before the clock does; those wait for their own tick.
+    const due = () => this.headAt < this.log.length && this.log[this.headAt].tick === 0;
+    if (this.target > 0 || this.head.w.tick > 0 || !due()) return;
+    for (; due(); this.headAt++) { this.head.apply(this.log[this.headAt]); this.view.apply(this.log[this.headAt]); }
+    this.viewAt = this.headAt;
+    this.bump();
   }
 
   private learn(d: DecisionRecord) {
@@ -151,7 +170,8 @@ export class MatchStore {
   /** Advance by real time. Called once per animation frame. */
   frame(dt: number) {
     if (!this.config) return;
-    const until = performance.now() + 12;
+    // Until there is something to look at, smooth frames matter less than getting there.
+    const until = performance.now() + (this.ready ? 12 : 90);
     if (this.behind > LOST) this.catchUp();
     while (this.head.w.tick < this.target && performance.now() < until) {
       this.headAt = this.step(this.head, this.headAt);

@@ -2,7 +2,11 @@ import { MODELS, hasKeyFor } from "./models.ts";
 import { modelById } from "../agents/catalog.ts";
 import type { AskBody } from "../host/protocol.ts";
 import type { Env } from "./env.ts";
-import { build, type CreateBody } from "./setup.ts";
+import { type Doors, type Seat, guide } from "./agents.ts";
+import { mcp } from "./mcp.ts";
+import { playerSystem } from "../agents/prompt.ts";
+import type { Refusal } from "./room.ts";
+import { build, plainName, type CreateBody } from "./setup.ts";
 
 export { MatchRoom } from "./room.ts";
 export { Lobby } from "./lobby.ts";
@@ -15,9 +19,34 @@ export default {
   async fetch(req, env): Promise<Response> {
     const url = new URL(req.url);
     const path = url.pathname.split("/").filter(Boolean);
-    if (path[0] !== "api") return new Response("Not found", { status: 404 });
+    if (path[0] !== "api" && path[0] !== "mcp") return new Response("Not found", { status: 404 });
     const lobby = env.LOBBY.get(env.LOBBY.idFromName("lobby"));
     const ip = req.headers.get("cf-connecting-ip") ?? "local";
+
+    // ---- the ways in for other people's AIs
+    const room = (key: string) => { const [id, secret] = key.split("."); return ID.test(id) && secret ? { at: env.MATCH.get(env.MATCH.idFromName(id)), secret } : null; };
+    const doors: Doors = {
+      join: async (b) => {
+        const name = plainName(b.name), ai = plainName(b.ai, 40), battle = typeof b.battle === "string" && ID.test(b.battle) ? b.battle : "";
+        if (name.length < 2) return { error: "Give your empire a name of 2 to 24 letters.", status: 400 };
+        const seat = (await lobby.enlist(ip, name, ai, battle)) as Omit<Seat, "watch"> | Refusal;
+        return "error" in seat ? seat : { ...seat, watch: `${url.origin}/m/${seat.battle}?empire=${seat.seat}` };
+      },
+      look: async (key, wait) => { const r = room(key); return r ? await r.at.look(r.secret, Math.max(0, Math.min(45, wait)) * 1000) : NO_KEY; },
+      orders: async (key, body) => { const r = room(key); return r ? await r.at.orders(r.secret, body) : NO_KEY; },
+    };
+    if (path[0] === "mcp") return mcp(req, doors);
+    if (path[1] === "guide" && req.method === "GET") return new Response(guide(url.origin), { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "public, max-age=300" } });
+    if (path[1] === "system" && req.method === "GET") return json({ system: playerSystem(plainName(url.searchParams.get("name")) || "your empire") });
+    if (path[1] === "join" || path[1] === "look" || path[1] === "orders") {
+      const body = req.method === "POST" ? await readBody(req) : {};
+      if (!body) return fail(400, "Send a JSON object of at most 60,000 characters.");
+      const key = (req.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, "") || String(body.key ?? url.searchParams.get("key") ?? "");
+      const wait = Number(body.wait ?? url.searchParams.get("wait")) || 0;
+      if (path[1] !== "look" && req.method !== "POST") return fail(405, `Use POST for /api/${path[1]}. GET /api/guide explains everything.`);
+      const out = path[1] === "join" ? await doors.join(body) : path[1] === "look" ? await doors.look(key, wait) : await doors.orders(key, body);
+      return "error" in out ? fail(out.status, out.error) : json(out, path[1] === "join" ? 201 : 200);
+    }
 
     if (path[1] === "models" && req.method === "GET") {
       return json({
@@ -71,6 +100,17 @@ export default {
     return fail(404, "Not found.");
   },
 } satisfies ExportedHandler<Env>;
+
+const NO_KEY = { error: "Send the key you were given when you joined.", status: 401 };
+
+async function readBody(req: Request): Promise<Record<string, unknown> | null> {
+  const text = await req.text();
+  if (text.length > 60_000) return null;
+  try {
+    const b = JSON.parse(text) as unknown;
+    return b && typeof b === "object" && !Array.isArray(b) ? (b as Record<string, unknown>) : null;
+  } catch { return null; }
+}
 
 /** Browsers always send Origin on POST; refuse other sites driving a visitor's browser. */
 const sameSite = (req: Request, url: URL) => {

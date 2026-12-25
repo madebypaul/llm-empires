@@ -7,7 +7,12 @@ import { mood } from "./vitals.ts";
 
 type Say<K extends BasicCommand["do"]> = Extract<BasicCommand, { do: K }>;
 
-const clean = (v: unknown, n = 240) => String(v ?? "").replace(/\s+/g, " ").trim().slice(0, n);
+/**
+ * Words from one player that others will read, some of them AIs belonging to strangers. Links and
+ * markup go, and double quotes become single ones, so a letter always stays inside its quotation.
+ */
+export const clean = (v: unknown, n = 240) =>
+  String(v ?? "").replace(/\b(?:https?:\/\/|www\.)\S+/gi, "").replace(/[\p{Cc}\p{Cf}]/gu, " ").replace(/["“”]/g, "'").replace(/[`<>{}[\]\\|#*]/g, "").replace(/\s+/g, " ").trim().slice(0, n);
 const goods = (v: unknown): Stock => {
   const out = stock(), o = (v ?? {}) as Partial<Stock>;
   for (const r of RES) out[r] = Math.max(0, Math.min(5000, Math.floor(Number(o[r]) || 0)));
@@ -36,6 +41,7 @@ export function makeOffer(sim: Sim, p: Player, c: Say<"offer">, dec: number): st
   if (c.kind !== "peace" && c.kind !== "alliance" && c.kind !== "trade") return "offer failed: the kind must be peace, alliance or trade";
   const give = goods(c.give), want = goods(c.want), have = sim.pact(p.id, to.id);
   if (c.kind === "trade" && !sum(give) && !sum(want)) return "offer failed: a trade needs goods to give or goods to get";
+  if (c.kind !== "trade" && w.tick >= w.blight[w.blight.length - 1].from) return "offer failed: the last ring is closing and nobody makes pacts any more";
   if (c.kind === have?.kind) return `offer failed: you already have ${have.kind === "peace" ? "peace" : "an alliance"} with ${to.name}`;
   if (c.kind === "peace" && have) return `offer failed: you are already allies with ${to.name}`;
   if (!sim.can(p, give)) return `offer failed: need ${sim.lacks(p, give)}`;

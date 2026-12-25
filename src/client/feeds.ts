@@ -192,7 +192,7 @@ export class SocketFeed implements Feed {
         const m = JSON.parse(text) as Wire;
         if (m.t === "decision") this.have = Math.max(this.have, m.d.id);
         if (m.t === "hello") this.have = Math.max(this.have, m.log[m.log.length - 1]?.id ?? 0);
-        if (m.t !== "decision" && m.over) done = true;
+        if (m.t !== "decision" && m.t !== "waits" && m.over) done = true;
         on(m);
         if (m.t === "hello") state("open");
       };

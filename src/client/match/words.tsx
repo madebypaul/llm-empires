@@ -12,8 +12,9 @@ export const at = (tick: number) => hms(tick / TPS);
 export const cap = (s: string) => (s ? s.charAt(0).toUpperCase() + s.slice(1) : s);
 export const stop = (s: string) => (/[.!?]$/.test(s) ? s : `${s}.`);
 export const maker = (store: MatchStore, p: number) => {
-  const s = store.config!.seats[p];
-  return s.kind === "bot" ? "Scripted" : s.kind === "human" ? (p === store.seat ? "You" : "Human") : modelById(s.model)?.maker ?? "";
+  const s = store.config!.seats[p], guest = store.world.players[p].guest;
+  if (guest) return guest;
+  return s.kind === "bot" ? "House bot" : s.kind === "human" ? (p === store.seat ? "You" : "Human") : modelById(s.model)?.maker ?? "";
 };
 
 /** A decision's orders in plain words. */
@@ -57,6 +58,7 @@ export function orders(d: DecisionRecord): string[] {
       case "cancel_plan": return `Drop the standing order “${c.name}”`;
       case "counsel": return `Advice from its commander: “${c.text}”`;
       case "reply": return `Answer its commander: “${c.text}”`;
+      case "enter": return `${c.name}${c.ai ? `, played by ${c.ai},` : ""} takes the throne`;
     }
   });
 }

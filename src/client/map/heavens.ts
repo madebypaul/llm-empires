@@ -51,25 +51,25 @@ export class Heavens {
   set(phase: number, season: number, rain = 0) {
     const p = phase - Math.floor(phase), day = p < 0.5, t = (p % 0.5) * 2, high = Math.sin(Math.PI * t);
     const night = smooth(0.47, 0.56, p) * (1 - smooth(0.945, 0.995, p));
-    const alt = (day ? 0.16 + high * 0.56 : 0.42 + high * 0.4), az = Math.PI * t;
+    const alt = (day ? 0.30 + high * 0.46 : 0.42 + high * 0.4), az = Math.PI * t;
     this.dir.set(Math.cos(az) * Math.cos(alt), Math.sin(alt), (0.22 + 0.5 * high) * Math.cos(alt)).normalize();
-    const g = 1 - smooth(0.12, 0.75, high);
-    let sun = mixc([3.35, 2.78, 2.02], [3.75, 2.02, 0.92], g), zen = mixc([0.125, 0.275, 0.60], [0.17, 0.25, 0.47], g), hor = mixc([0.62, 0.66, 0.68], [1.02, 0.66, 0.40], g);
+    const g = 1 - smooth(0.06, 0.52, high);
+    let sun = mixc([3.35, 2.78, 2.02], [4.0, 2.62, 1.50], g), zen = mixc([0.125, 0.275, 0.60], [0.17, 0.25, 0.47], g), hor = mixc([0.62, 0.66, 0.68], [0.98, 0.72, 0.54], g);
     const fade = day ? smooth(0, 0.05, t) * (1 - smooth(0.95, 1, t)) * 0.92 + 0.08 : smooth(0.06, 0.2, t) * (1 - smooth(0.82, 0.93, t));
-    if (!day) sun = [0.36, 0.50, 0.86];
+    if (!day) sun = [0.62, 0.84, 1.36];
     zen = mixc(zen, [0.018, 0.036, 0.098], night); hor = mixc(hor, [0.060, 0.090, 0.165], night);
     const s = ((season % 4) + 4) % 4, winter = smooth(2.75, 3.1, s) * (1 - smooth(3.75, 4, s)), fall = smooth(1.75, 2.35, s) * (1 - smooth(2.95, 3.25, s));
     if (winter > 0) { zen = mixc(zen, zen.map((v, i) => v * [1.05, 1, 0.95][i]), winter); hor = mixc(hor, hor.map((v, i) => v * [0.86, 0.96, 1.14][i]), winter); }
     const wet = rain * (1 - winter * 0.45); sun = sun.map((v) => v * (1 - wet * 0.70)); const grey = [0.36, 0.40, 0.45].map((v) => v * (1 - night * 0.86)); zen = mixc(zen, grey.map((v) => v * 0.72), wet * 0.85); hor = mixc(hor, grey.map((v) => v * 1.5), wet * 0.8);
-    shared.uRain.value = rain; shared.uMist.value = Math.min(1, smooth(0.9, 1.0, p) + 1 - smooth(0.02, 0.17, p)) * 0.9 + 0.16 + night * 0.22 + wet * 0.35;
+    shared.uRain.value = rain; shared.uMist.value = Math.min(1, smooth(0.93, 1.0, p) + 1 - smooth(0.01, 0.085, p)) * 0.5 + 0.07 + night * 0.10 + wet * 0.35;
     shared.uSun.value.copy(this.dir); shared.uSunCol.value.setRGB(sun[0] * fade, sun[1] * fade, sun[2] * fade);
     shared.uZenith.value.setRGB(zen[0], zen[1], zen[2]); shared.uHorizon.value.setRGB(hor[0], hor[1], hor[2]);
     shared.uNight.value = Math.max(night, smooth(0.42, 0.5, p) * 0.35 * (day ? 1 : 0)); shared.uSnow.value = winter; shared.uAutumn.value = fall;
     this.sun.color.copy(shared.uSunCol.value);
-    const a = mixc(mixc([0.30, 0.41, 0.62], [0.34, 0.36, 0.50], g), [0.075, 0.105, 0.215], night), b = mixc([0.185, 0.155, 0.10], [0.034, 0.042, 0.066], night);
+    const a = mixc(mixc([0.37, 0.49, 0.70], [0.41, 0.43, 0.57], g), [0.135, 0.185, 0.335], night), b = mixc([0.185, 0.155, 0.10], [0.055, 0.068, 0.10], night);
     const f = 1 + wet * 0.22; this.fill.color.setRGB(a[0] * f, a[1] * f, a[2] * f); this.fill.groundColor.setRGB(b[0], b[1], b[2]);
     // The eye opens up in the minutes when the sun is gone and the moon has not risen, or the reverse.
-    this.exposure = 0.88 + night * 0.70 + g * (1 - night) * 0.08 + wet * (1 - night) * 0.42 + (p < 0.5 ? 1 - smooth(0.02, 0.09, p) : smooth(0.91, 0.97, p)) * 0.45 + smooth(0.45, 0.505, p) * (1 - smooth(0.55, 0.63, p)) * 0.6;
+    this.exposure = 0.88 + night * 0.70 + g * (1 - night) * 0.08 + wet * (1 - night) * 0.42 + (p < 0.5 ? 1 - smooth(0.02, 0.09, p) : smooth(0.91, 0.97, p)) * 0.45 + smooth(0.44, 0.50, p) * (1 - smooth(0.55, 0.63, p)) * 0.7;
   }
 
   /** Aim one crisp shadow map at what the camera looks at, moved in whole texels so edges stay still. */
@@ -110,7 +110,7 @@ export class Finish {
         vec2 slant = uSun.xz / max(uSun.y, 0.16);
         for (int i = 0; i < 16; i++) {
           vec3 p = uEye + ray * t; float h = max(p.y, 0.0), patchy = smoothstep(0.34, 0.72, n1(p.xz * 0.017 + uTime * 0.0012) * 0.7 + n1(p.xz * 0.06 - uTime * 0.002) * 0.3);
-          float low = uMist * patchy * exp(-h * 1.25) * 0.16, thin = 0.0027 * exp(-h * 0.10) * (1.0 + uRain * 2.0), lit = cloudShade(p.xz - slant * p.y); lit = smoothstep(0.30, 1.0, lit);
+          float low = uMist * patchy * exp(-h * 1.25) * 0.16, thin = 0.0013 * exp(-h * 0.10) * (1.0 + uRain * 2.0), lit = cloudShade(p.xz - slant * p.y); lit = smoothstep(0.30, 1.0, lit);
           if (has > 0.5) { vec4 c = toSun * vec4(p, 1.0); c.xyz /= c.w; if (all(greaterThan(c.xyz, vec3(0.002))) && all(lessThan(c.xyz, vec3(0.998)))) lit *= texture(sm, vec3(c.xy, c.z - 0.002)); }
           float a = (low + thin) * dt; vec3 sky = uHorizon * 0.36 + uZenith * 0.75;
           S += T * ((low * dt) * (sky + uSunCol * ph * 0.30 * lit) + (thin * dt) * uSunCol * ph * lit * 1.05); T *= exp(-low * dt - thin * dt * 0.35); t += dt;
@@ -123,8 +123,8 @@ export class Finish {
       void main() { vec3 c = texture2D(a, vUv).rgb; vec3 n = texture2D(a, vUv + vec2(px.x, 0.0)).rgb + texture2D(a, vUv - vec2(px.x, 0.0)).rgb + texture2D(a, vUv + vec2(0.0, px.y)).rgb + texture2D(a, vUv - vec2(0.0, px.y)).rgb; c = max(c + clamp((c - n * 0.25) * 0.42, -0.12, 0.12), 0.0);
         if (ao > 0.5) { float s = 0.0; for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) s += texture2D(o, vUv + (vec2(x, y) * 1.4) * opx).r; s /= 9.0; c *= mix(1.0, mix(s, 1.0, smoothstep(0.8, 3.0, dot(c, vec3(0.33)))), 0.85); }
         { vec4 m = vec4(0.0); for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) m += texture2D(v, vUv + vec2(x, y) * 1.5 * vpx); m /= 9.0; c = c * m.a + m.rgb; }
-        c += texture2D(b, vUv).rgb * 0.085; c *= k * 1.22; c = aces(c); float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); c = mix(vec3(l), c, 1.10); c = mix(c, c * c * (3.0 - 2.0 * c), 0.34); c = mix(c * vec3(0.965, 0.985, 1.05), c * vec3(1.03, 1.0, 0.955), smoothstep(0.08, 0.62, l));
-        vec2 q = vUv - 0.5; c *= 1.0 - dot(q, q) * 0.42; c = mix(c * 12.92, 1.055 * pow(max(c, vec3(1e-5)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
+        c += texture2D(b, vUv).rgb * 0.085; c *= k * 1.22; c = aces(c); float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); c = mix(vec3(l), c, 1.18); c = mix(c, c * c * (3.0 - 2.0 * c), 0.34); c = mix(c * vec3(0.965, 0.985, 1.05), c * vec3(1.03, 1.0, 0.955), smoothstep(0.08, 0.62, l));
+        vec2 q = vUv - 0.5; c *= 1.0 - dot(q, q) * 0.26; c = mix(c * 12.92, 1.055 * pow(max(c, vec3(1e-5)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
         c += (fract(sin(dot(gl_FragCoord.xy + t, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.014; gl_FragColor = vec4(c, 1.0); }`);
     this.scene.add(this.quad); this.quad.frustumCulled = false;
   }

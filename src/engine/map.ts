@@ -50,7 +50,11 @@ export interface GeneratedMap {
   places: Place[];
 }
 
-const START = { x: Math.round(33 * K), y: Math.round(35 * K) };
+/**
+ * Four homes in every quarter: the corner, one along each edge, and one toward the middle. The
+ * order is the order seats are filled in, so a small match has everybody in a corner.
+ */
+const HOMES = [[27, 30], [80, 82], [78, 24], [24, 80]].map(([x, y]) => ({ x, y }));
 /** Ground around a start that is always open and always the same. */
 const HOME = 11;
 
@@ -64,13 +68,13 @@ export function generateMap(seed: number, kind: MapKind): GeneratedMap {
 
 /** Deposits beyond the home ground: how far from the start, how many tiles, how rich. */
 const SITES: { of: "iron" | "stone" | "berries" | "gold"; n: number; rich: number; near: number; far: number }[] = [
-  { of: "berries", n: 4, rich: 1.5, near: 15, far: 24 },
-  { of: "stone", n: 4, rich: 3, near: 17, far: 27 },
-  { of: "iron", n: 4, rich: 3, near: 18, far: 29 },
-  { of: "gold", n: 2, rich: 3, near: 24, far: 36 },
-  { of: "berries", n: 4, rich: 2, near: 28, far: 42 },
-  { of: "iron", n: 5, rich: 5, near: 32, far: 48 },
-  { of: "stone", n: 5, rich: 5, near: 32, far: 48 },
+  { of: "berries", n: 4, rich: 1.5, near: 14, far: 24 },
+  { of: "stone", n: 4, rich: 3, near: 16, far: 27 },
+  { of: "iron", n: 4, rich: 3, near: 16, far: 28 },
+  { of: "gold", n: 2, rich: 3, near: 20, far: 34 },
+  { of: "berries", n: 4, rich: 2, near: 22, far: 38 },
+  { of: "iron", n: 5, rich: 5, near: 24, far: 42 },
+  { of: "stone", n: 5, rich: 5, near: 24, far: 42 },
 ];
 
 function tryGenerate(seed: number, kind: MapKind): GeneratedMap | null {
@@ -97,10 +101,10 @@ function tryGenerate(seed: number, kind: MapKind): GeneratedMap | null {
 
   // Smaller lakes: a blob or two in every quarter, away from the starts and the central water.
   const lakes: { x: number; y: number; r: number }[] = [];
-  for (let k = 0; k < 40 && lakes.length < (kind === "lakeland" ? 3 : 1); k++) {
-    const x = Math.floor(8 * K + pick(k) * (HALF - 14 * K)), y = Math.floor(8 * K + pick(k + 50) * (HALF - 14 * K));
-    const r = (5 + pick(k + 90) * (kind === "lakeland" ? 6 : 4)) * K;
-    if (dist(x, y, START.x, START.y) < r + 17 || dist(x, y, c, c) < lakeR + r + 14 * K) continue;
+  for (let k = 0; k < 80 && lakes.length < (kind === "lakeland" ? 5 : 2); k++) {
+    const x = Math.floor(8 * K + pick(k) * (HALF - 14 * K)), y = Math.floor(8 * K + pick(k + 150) * (HALF - 14 * K));
+    const r = 6 + pick(k + 300) * (kind === "lakeland" ? 8 : 6);
+    if (HOMES.some((q) => dist(x, y, q.x, q.y) < r + 17) || dist(x, y, c, c) < lakeR + r + 14 * K) continue;
     if (lakes.some((l) => dist(x, y, l.x, l.y) < l.r + r + 9)) continue;
     lakes.push({ x, y, r });
   }
@@ -190,16 +194,18 @@ function tryGenerate(seed: number, kind: MapKind): GeneratedMap | null {
     }
   }
 
-  const starts = [0, 2, 1, 3].map((r) => {
-    const [x, y] = rot(START.x, START.y, r);
+  const starts = HOMES.flatMap((q) => [0, 2, 1, 3].map((r) => {
+    const [x, y] = rot(q.x, q.y, r);
     return { x, y };
-  });
+  }));
 
-  for (let y = START.y - 15; y <= START.y + 15; y++) {
-    for (let x = START.x - 15; x <= START.x + 15; x++) {
-      const d = dist(x, y, START.x, START.y);
-      if (d < HOME) stamp(x, y, (i) => { terrain[i] = T.grass; });
-      else if (d < HOME + 3.5) stamp(x, y, (i) => { if (terrain[i] === T.mountain || terrain[i] === T.water || terrain[i] === T.ford) terrain[i] = T.grass; });
+  for (const q of HOMES) {
+    for (let y = q.y - 15; y <= q.y + 15; y++) {
+      for (let x = q.x - 15; x <= q.x + 15; x++) {
+        const d = dist(x, y, q.x, q.y);
+        if (d < HOME) stamp(x, y, (i) => { terrain[i] = T.grass; });
+        else if (d < HOME + 3.5) stamp(x, y, (i) => { if (terrain[i] === T.mountain || terrain[i] === T.water || terrain[i] === T.ford) terrain[i] = T.grass; });
+      }
     }
   }
   const cluster = (cx: number, cy: number, n: number, kindOf: number, per: number) => {
@@ -215,31 +221,34 @@ function tryGenerate(seed: number, kind: MapKind): GeneratedMap | null {
     }
   };
   // Home ground: a wood, berries and a little of everything, enough for the first half hour.
-  const flip = pick(20) > 0.5;
-  const place = (a: number, b: number): [number, number] => (flip ? [START.x + b, START.y + a] : [START.x + a, START.y + b]);
-  for (let y = -3; y <= 3; y++) {
-    for (let x = -4; x <= 3; x++) {
-      if (Math.abs(x) + Math.abs(y) > 5) continue;
-      stamp(...place(-7 + x, 4 + y), (i) => { terrain[i] = T.forest; });
+  HOMES.forEach((home, h) => {
+    const flip = pick(20 + h) > 0.5;
+    const place = (a: number, b: number): [number, number] => (flip ? [home.x + b, home.y + a] : [home.x + a, home.y + b]);
+    for (let y = -3; y <= 3; y++) {
+      for (let x = -4; x <= 3; x++) {
+        if (Math.abs(x) + Math.abs(y) > 5) continue;
+        stamp(...place(-7 + x, 4 + y), (i) => { terrain[i] = T.forest; });
+      }
     }
-  }
-  cluster(...place(4, -5), 5, N.berries, NODE_AMOUNT.berries);
-  cluster(...place(7, 3), 3, N.stone, NODE_AMOUNT.stone);
-  cluster(...place(-1, 9), 3, N.iron, NODE_AMOUNT.iron);
-  cluster(...place(9, -9), 2, N.gold, NODE_AMOUNT.gold);
+    cluster(...place(4, -5), 5, N.berries, NODE_AMOUNT.berries);
+    cluster(...place(7, 3), 3, N.stone, NODE_AMOUNT.stone);
+    cluster(...place(-1, 9), 3, N.iron, NODE_AMOUNT.iron);
+    cluster(...place(9, -9), 2, N.gold, NODE_AMOUNT.gold);
+  });
 
   // Farther deposits, richer with distance, each on open ground of its own.
   const taken: [number, number][] = [];
-  SITES.forEach((q, k) => {
-    for (let n = 0; n < 60; n++) {
-      const x = Math.floor(4 + hash(n, k, s + 700) * (HALF - 7)), y = Math.floor(4 + hash(n, k, s + 750) * (HALF - 7));
-      const d = dist(x, y, START.x, START.y), t = terrain[at(x, y)];
-      if (d < q.near * K || d > q.far * K || t === T.water || t === T.mountain || t === T.ford) continue;
-      if (taken.some(([tx, ty]) => dist(x, y, tx, ty) < 9)) continue;
+  SITES.forEach((q, k) => HOMES.forEach((home, h) => {
+    for (let n = 0; n < 90; n++) {
+      const x = Math.floor(home.x + (hash(n, k + h * 20, s + 700) * 2 - 1) * q.far), y = Math.floor(home.y + (hash(n, k + h * 20, s + 750) * 2 - 1) * q.far);
+      if (x < 4 || y < 4 || x > HALF - 3 || y > HALF - 3) continue;
+      const d = dist(x, y, home.x, home.y), t = terrain[at(x, y)];
+      if (d < q.near || d > q.far || t === T.water || t === T.mountain || t === T.ford) continue;
+      if (HOMES.some((o) => o !== home && dist(x, y, o.x, o.y) < 14) || taken.some(([tx, ty]) => dist(x, y, tx, ty) < 8)) continue;
       taken.push([x, y]);
       return cluster(x, y, q.n, N[q.of], Math.round(NODE_AMOUNT[q.of] * q.rich));
     }
-  });
+  }));
   // Rich ground where quarters meet: gold and iron beside the central water, for whoever holds it.
   for (const [k, of, n, rich] of [[1, "gold", 4, 9], [2, "iron", 4, 9], [3, "stone", 4, 9]] as const) {
     for (let q = 0; q < 80; q++) {

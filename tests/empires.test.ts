@@ -350,9 +350,13 @@ describe("deep water", () => {
 
 describe("time", () => {
   it("runs through days, months and seasons", () => {
-    expect([dayPhase(0), dayPhase(DAY_TICKS / 2)]).toEqual([0, 0.5]);
-    expect(daylight(DAY_TICKS * 0.25)).toBe(1);
-    expect(daylight(DAY_TICKS * 0.75)).toBe(0);
+    // Battles open in full morning light, and the night is the short part of the day.
+    expect(dayPhase(0)).toBeGreaterThan(0.05);
+    expect([daylight(0), daylight(DAY_TICKS * 0.3)]).toEqual([1, 1]);
+    const dark = Array.from({ length: 240 }, (_, i) => daylight((DAY_TICKS * i) / 240)).filter((v) => v < 0.5).length / 240;
+    expect(dark).toBeGreaterThan(0.2);
+    expect(dark).toBeLessThan(0.3);
+    for (let t = 0; t < DAY_TICKS; t += 50) expect(Math.abs(daylight(t + 50) - daylight(t))).toBeLessThan(0.2);
     expect(calendar(0)).toMatchObject({ month: 2, day: 1, name: "March" });
     expect(calendar(12 * MONTH_TICKS)).toMatchObject({ month: 2, name: "March", year: calendar(0).year + 1 });
     expect(MONTH_TICKS).toBe(3000);

@@ -22,6 +22,8 @@ export const shared = {
   uRain: { value: 0 },
   /** How thick the mist lies on low ground. */
   uMist: { value: 0 },
+  /** Where living land ends: x, z and radius; no radius, no blight. */
+  uRing: { value: new THREE.Vector3() },
 };
 
 /** Common helpers. uTiles, per tile: r road, g trodden earth, b how much is seen (0 unknown, .5 remembered, 1 in sight), a firelight. */
@@ -31,7 +33,7 @@ export const COMMON = /* glsl */ `
 #define HALF ${(SIZE / 2).toFixed(1)}
 #define RIMW ${RIM.toFixed(1)}
 uniform float uTime, uHaze, uNight, uSnow, uAutumn, uShroud, uWind, uRain, uMist;
-uniform vec3 uSun, uSunCol, uZenith, uHorizon, uEye;
+uniform vec3 uSun, uSunCol, uZenith, uHorizon, uEye, uRing;
 uniform sampler2D uNoise, uTiles;
 float n1(vec2 p) { return texture2D(uNoise, p).r; }
 vec4 tilesAt(vec2 p) { return texture2D(uTiles, p / ${SIZE.toFixed(1)}); }
@@ -43,9 +45,23 @@ vec3 skyColor(vec3 d) {
 }
 float cloudShade(vec2 p) {
   float a = n1(p * 0.0042 + vec2(uTime * 0.0011, uTime * 0.0004)), b = n1(p * 0.011 - vec2(uTime * 0.0007, 0.0));
-  return 1.0 - 0.62 * smoothstep(0.50 - uRain * 0.3, 0.68 - uRain * 0.2, a * 0.72 + b * 0.28);
+  return 1.0 - 0.42 * smoothstep(0.50 - uRain * 0.3, 0.68 - uRain * 0.2, a * 0.72 + b * 0.28);
+}
+// Dead land: the color goes out of it, smoke lies on it, and it still smoulders where it is spreading.
+vec3 blight(vec3 c, vec3 wp) {
+  if (uRing.z <= 0.0) return c;
+  float out_ = distance(wp.xz, uRing.xy) - uRing.z;
+  if (out_ < -6.0) return c;
+  float a = n1(wp.xz * 0.019 + uTime * 0.0011), b = n1(wp.xz * 0.071 - uTime * 0.0023), e = out_ + (a - 0.5) * 7.0 + (b - 0.5) * 3.0;
+  float grey = dot(c, vec3(0.3, 0.55, 0.15));
+  c = mix(c, mix(vec3(grey), c, 0.10) * vec3(0.52, 0.42, 0.44), smoothstep(-0.6, 2.2, e));
+  vec3 smoke = (uHorizon * 0.17 + uZenith * 0.08 + uSunCol * 0.012) * vec3(0.92, 0.74, 0.76);
+  c = mix(c, smoke, smoothstep(1.0, 20.0, e) * (0.30 + 0.62 * smoothstep(0.34, 0.66, a * 0.6 + b * 0.4)) * exp(-max(wp.y - 3.0, 0.0) * 0.10));
+  float glow = smoothstep(1.5, 0.0, abs(e - 0.4)) * (0.45 + 0.75 * smoothstep(0.42, 0.66, n1(wp.xz * 0.23 + uTime * 0.012)));
+  return c + vec3(2.2, 0.52, 0.10) * (glow * glow * (0.55 + 0.9 * uNight) + smoothstep(0.66, 0.78, b) * smoothstep(14.0, 2.0, e) * step(0.0, e) * 0.16);
 }
 vec3 air(vec3 c, vec3 wp) {
+  c = blight(c, wp);
   vec3 v = wp - uEye; float d = length(v); v /= max(d, 1e-3);
   float f = 1.0 - exp(-pow(d * uHaze, 1.6));
   // The world ends in a sea of cloud, with far peaks standing out of it.

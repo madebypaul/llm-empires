@@ -65,6 +65,11 @@ const sentence = (s: string) => `${s.charAt(0).toLowerCase()}${s.slice(1).replac
 export function tell(e: GameEvent): Part[] {
   const A = { p: e.owner }, B = { p: e.other }, d = e.data;
   switch (e.type) {
+    case "blight": return [d.moves ? `The blight closes in. Within ${Math.max(1, Math.round(d.lasts / 60))} minutes nothing will live farther than ${d.r} tiles from ${d.place}.${d.last ? " All pacts end here: only one empire will be left." : ""}`
+      : `The ${d.last ? "last" : "next"} ring is known: ${d.r} tiles around ${d.place}. The land outside it begins to die in ${Math.max(1, Math.round(d.wait / 60))} minutes.`];
+    case "withered": return [A, `’s ${BUILDINGS[d.building as BuildingType].label} near ${d.place} falls to the blight.`];
+    case "moved": return [A, ` moves its seat to ${a(BUILDINGS[d.building as BuildingType].label)} near ${d.place}.`];
+    case "entered": return [A, `${d.ai ? `, played by ${d.ai},` : ""} takes over from ${d.was}.`];
     case "begin": return ["The match begins. Each side has a camp, six villagers, a scout and a little food. Everything else must be earned."];
     case "built": return [A, ` raises ${d.nth === 1 ? a(BUILDINGS[d.building as BuildingType].label) : `another ${BUILDINGS[d.building as BuildingType].label}`} near ${d.place}.`];
     case "founded": return d.building === "camp" ? [A, ` pitches a new camp near ${d.place}.`] : [A, ` founds a ${d.nth === 1 ? "" : `${ordinal(d.nth)} `}village near ${d.place}.`];
@@ -134,8 +139,8 @@ export function tell(e: GameEvent): Part[] {
 export const plain = (parts: Part[], players: Pick<Player, "name">[]) =>
   parts.map((p) => (typeof p === "string" ? p : players[p.p]?.name ?? "?")).join("");
 
-const OWN = new Set<GameEvent["type"]>(["ambush_set", "chains_laid", "plan_set", "plan_fired", "spotted", "counsel", "reply", "path", "hunger", "settlers", "crossing", "drowned"]);
-const LOUD = new Set<GameEvent["type"]>(["begin", "fallen", "victory", "homeless", "dusk", "dawn", "pact", "pact_broken", "pact_over"]);
+const OWN = new Set<GameEvent["type"]>(["ambush_set", "chains_laid", "plan_set", "plan_fired", "spotted", "counsel", "reply", "path", "hunger", "settlers", "crossing", "drowned", "withered", "moved"]);
+const LOUD = new Set<GameEvent["type"]>(["begin", "fallen", "victory", "homeless", "dusk", "dawn", "blight", "entered"]);
 
 /**
  * What one player gets to hear of an event, or null for nothing at all. A victim of thieves learns
@@ -145,6 +150,8 @@ export function heard(e: GameEvent, p: number): Part[] | null {
   if (e.owner === p || LOUD.has(e.type)) return tell(e);
   if (OWN.has(e.type)) return null;
   const d = e.data;
+  if (e.type === "pact" || e.type === "pact_over") return e.other === p ? tell(e) : null;
+  if (e.type === "pact_broken") return tell(e);
   if (e.type === "say") return e.other === p || e.other === -1 ? tell(e) : null;
   // A pact abused in the open is everybody's news.
   if (d.pact && (d.seen || e.type === "caught")) return tell(e);

@@ -1,4 +1,5 @@
 import * as THREE from "three";
+import { ringAt } from "../../engine/blight.ts";
 import { BUILDINGS, SIZE, TPS, dayPhase, season } from "../../engine/rules.ts";
 import type { Building, GameEvent, Unit, World } from "../../engine/types.ts";
 import { Actors } from "./actors.ts";
@@ -29,6 +30,8 @@ export interface Scene {
   labels?: boolean;
   voices?: boolean;
   calm?: boolean;
+  /** The empire the viewer is watching, named first and drawn brighter; -1 for none. */
+  focus?: number;
   /** The part of the view that no panel covers: left, top, right, bottom, in pixels. Lettering keeps inside it. */
   room?: [number, number, number, number];
 }
@@ -160,7 +163,8 @@ export class Renderer {
     const { d, y } = this.pose(cam), eye = st.cam.position, focal = this.height / (2 * TAN);
     st.sky.set((dayPhase(w.tick + s.frac) + 0.02) % 1, season(w.tick + s.frac), this.rain ?? Heavens.shower((w.tick + s.frac) / TPS)); st.weather.aim(st.cam, d);
     shared.uTime.value = s.calm ? clock * 0.25 : clock; shared.uWind.value = s.calm ? 0.25 : 1; shared.uEye.value.copy(eye); shared.uShroud.value = s.eyes >= 0 ? 1 : 0;
-    shared.uHaze.value = 0.30 / (d + 30);
+    shared.uHaze.value = (0.30 - 0.18 * smooth(30, 110, d)) / (d + 30);
+    const ring = ringAt(w.blight, w.tick + s.frac); shared.uRing.value.set(ring.x, ring.y, w.tick >= (w.blight[0]?.from ?? 1e9) ? ring.r : 0);
     st.sky.aim(this.tmp.set(cam.x, y, cam.y).lerp(new THREE.Vector3(eye.x, y, eye.z), 0.08).clone(), Math.max(9, Math.min(120, (this.width / cam.z) * 0.62 + 4)));
     if (Math.abs(w.tick - this.lastSync) > TPS) { this.lastSync = w.tick; st.flora!.sync(w); }
     this.paint(w, s.eyes, dt);
@@ -213,6 +217,7 @@ export class Renderer {
     const c = this.flatC!, l = lands[0], w = s.world, z = cam.z, X = (x: number) => (x - cam.x) * z + this.width / 2, Y = (y: number) => (y - cam.y) * z + this.height / 2;
     this.map ??= relief(l, 1280); if (this.mapKey !== l.key) { this.mapKey = l.key; this.map = relief(l, 1280); }
     c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); c.fillStyle = "#1d1721"; c.fillRect(0, 0, this.width, this.height); c.drawImage(this.map, X(0), Y(0), SIZE * z, SIZE * z);
+    if (w.tick >= (w.blight[0]?.from ?? 1e9)) { const g = ringAt(w.blight, w.tick); shade(c, X(0), Y(0), SIZE * z, X(g.x), Y(g.y), g.r * z, 3); }
     const vis = s.eyes >= 0 ? w.vis[s.eyes] : null, sees = (u: Unit) => s.eyes < 0 || u.owner === s.eyes || (vis![Math.floor(u.y) * SIZE + Math.floor(u.x)] === 2 && !u.hidden);
     const lit = (b: Building) => vis![b.y * SIZE + b.x] === 2;
     for (const b of w.buildings) if (s.eyes < 0 || b.owner === s.eyes || lit(b)) { c.fillStyle = TINCTURES[b.owner].main; c.strokeStyle = "rgba(20,13,26,.8)"; c.fillRect(X(b.x), Y(b.y), b.w * z, b.h * z); c.strokeRect(X(b.x), Y(b.y), b.w * z, b.h * z); }
@@ -221,6 +226,13 @@ export class Renderer {
   private map: HTMLCanvasElement | null = null; private mapKey = "";
 
   destroy() { this.host.replaceChildren(); }
+}
+
+/** Darken everything outside the ring, on any flat map. */
+export function shade(c: CanvasRenderingContext2D, x: number, y: number, side: number, cx: number, cy: number, r: number, line: number) {
+  c.save(); c.beginPath(); c.rect(x, y, side, side); c.clip();
+  c.beginPath(); c.rect(x, y, side, side); c.arc(cx, cy, r, 0, Math.PI * 2, true); c.fillStyle = "rgba(38,24,32,.74)"; c.fill("evenodd");
+  c.beginPath(); c.arc(cx, cy, r, 0, Math.PI * 2); c.strokeStyle = "#ff8a3c"; c.lineWidth = line; c.stroke(); c.restore();
 }
 
 /** A relief of any world, for previews and the overview map. Remembers the last two landscapes. */
@@ -252,14 +264,14 @@ export function portrait(type: string, p: number): string {
   one("iPos", [0, 0, 0, 1]); one("iTurn", [type in BUILDINGS ? -0.45 : 0.75, 0.6, 0.25, 0]); one("iTint", [t.r, t.g, t.b, 1]); one("iMore", [99, 0, 0, 0]); g.instanceCount = 1;
   geo.computeBoundingBox(); const box = geo.boundingBox!, mid = box.getCenter(new THREE.Vector3()), r = box.getSize(new THREE.Vector3()).length() * 0.5;
   const m = new THREE.Mesh(g, st.actors.mats.lit); m.frustumCulled = false; scene.add(m);
-  const old = [shared.uNight, shared.uSnow, shared.uAutumn, shared.uHaze, shared.uShroud, shared.uRain].map((u) => u.value), sun = shared.uSun.value.clone(), col = shared.uSunCol.value.clone(), eye = shared.uEye.value.clone();
-  shared.uNight.value = shared.uSnow.value = shared.uAutumn.value = shared.uHaze.value = shared.uShroud.value = shared.uRain.value = 0;
+  const old = [shared.uNight, shared.uSnow, shared.uAutumn, shared.uHaze, shared.uShroud, shared.uRain].map((u) => u.value), ring = shared.uRing.value.z, sun = shared.uSun.value.clone(), col = shared.uSunCol.value.clone(), eye = shared.uEye.value.clone();
+  shared.uNight.value = shared.uSnow.value = shared.uAutumn.value = shared.uHaze.value = shared.uShroud.value = shared.uRain.value = shared.uRing.value.z = 0;
   const dir = new THREE.Vector3(0.62, 0.62, 0.5).normalize(); shared.uSun.value.copy(dir); shared.uSunCol.value.setRGB(3.1, 2.5, 1.8);
   const key1 = new THREE.DirectionalLight(new THREE.Color(3.1, 2.5, 1.8), Math.PI); key1.position.copy(dir); scene.add(key1, new THREE.HemisphereLight(new THREE.Color(0.62, 0.68, 0.85), new THREE.Color(0.4, 0.32, 0.25), Math.PI));
   const cam = new THREE.PerspectiveCamera(24, 1, 0.1, 50), k = r / Math.sin((12 * Math.PI) / 180); cam.position.set(mid.x, mid.y + k * 0.42, mid.z + k * 0.9); cam.lookAt(mid); shared.uEye.value.copy(cam.position);
   const rt = new THREE.WebGLRenderTarget(N, N, { samples: 4 }), gl = st.gl, tone = gl.toneMapping; gl.setClearColor(0x000000, 0); gl.toneMapping = THREE.NoToneMapping; gl.setRenderTarget(rt); gl.clear(); gl.render(scene, cam);
   const px = new Uint8Array(N * N * 4); gl.readRenderTargetPixels(rt, 0, 0, N, N, px); gl.setRenderTarget(null); gl.toneMapping = tone; rt.dispose(); g.dispose();
-  [shared.uNight, shared.uSnow, shared.uAutumn, shared.uHaze, shared.uShroud, shared.uRain].forEach((u, i) => { u.value = old[i]; }); shared.uSun.value.copy(sun); shared.uSunCol.value.copy(col); shared.uEye.value.copy(eye);
+  [shared.uNight, shared.uSnow, shared.uAutumn, shared.uHaze, shared.uShroud, shared.uRain].forEach((u, i) => { u.value = old[i]; }); shared.uRing.value.z = ring; shared.uSun.value.copy(sun); shared.uSunCol.value.copy(col); shared.uEye.value.copy(eye);
   const cv = document.createElement("canvas"); cv.width = cv.height = N; const c = cv.getContext("2d")!, img = c.createImageData(N, N);
   for (let y = 0; y < N; y++) for (let x = 0; x < N; x++) { const i = ((N - 1 - y) * N + x) * 4, o = (y * N + x) * 4, a = px[i + 3]; for (let q = 0; q < 3; q++) img.data[o + q] = a ? 255 * Math.pow(Math.min(1, px[i + q] / 255 / (a / 255)), 1 / 2.2) : 0; img.data[o + 3] = a; }
   c.putImageData(img, 0, 0); const url = cv.toDataURL(); pictures.set(key, url); return url;

@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from "react";
+import { HOUSES } from "../agents/bots.ts";
 import type { ModelEntry } from "../agents/catalog.ts";
+import { ENGINE } from "../engine/rules.ts";
 import type { MatchConfig, MatchSummary, SeatConfig } from "../host/protocol.ts";
 import { LocalFeed, type Saved } from "./feeds.ts";
 import { MatchStore } from "./store.ts";
@@ -36,15 +38,13 @@ export function resumeLocal(saved: Saved | null | undefined) {
   try { run(new LocalFeed(saved.config, 0, saved)); } catch { current = null; }
 }
 
-/** The exhibition on the front page: house bots, a different field every visit, already half an hour in. */
+/** The exhibition for when no server battle can be shown: house bots, a different field every visit, already under way. */
 export function exhibition(): MatchStore {
-  const seed = 1 + Math.floor(Math.random() * 9000), order = ["warden", "lancer", "steward", "corsair"] as const;
-  const names = { warden: "The Warden", lancer: "The Lancer", steward: "The Steward", corsair: "The Corsair" };
-  const seats = order.map((_, i) => order[(i + seed) % 4]);
+  const seed = 1 + Math.floor(Math.random() * 9000);
   return startLocal({
-    id: "local", createdAt: Date.now(), seats: seats.map((persona) => ({ kind: "bot", persona }) as SeatConfig),
-    setup: { seed, map: (["riverlands", "lakeland", "highlands"] as const)[seed % 3], timeLimit: 3600, seats: seats.map((s) => ({ name: names[s] })) },
-  }, 5 * 60 * (25 + (seed % 11)));
+    id: "local", createdAt: Date.now(), engine: ENGINE, seats: HOUSES.map((h) => ({ kind: "bot", persona: h.persona }) as SeatConfig),
+    setup: { seed, map: (["riverlands", "lakeland", "highlands"] as const)[seed % 3], timeLimit: 3600, seats: HOUSES.map((h) => ({ name: h.name })) },
+  }, 5 * 60 * (6 + (seed % 5)));
 }
 
 // ---- the server

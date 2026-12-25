@@ -1,16 +1,17 @@
 import { useEffect, useState } from "react";
-import { PERSONAS, type Persona } from "../../agents/bots.ts";
+import { HOUSES } from "../../agents/bots.ts";
 import { GAP_MS, MODELS, PAGE_CLAUDE, maxDecisions, modelById, type Effort, type ModelEntry } from "../../agents/catalog.ts";
+import { ENGINE, MAX_SEATS } from "../../engine/rules.ts";
 import type { MapKind } from "../../engine/types.ts";
 import type { SeatConfig } from "../../host/protocol.ts";
 import { PREVIEW, create, go, keep, roster, startLocal, type Roster } from "../arena.ts";
 import { usePageClaude } from "../feeds.ts";
 import { Vista } from "../map/Vista.tsx";
-import { Shield, hours } from "../ui.tsx";
+import { Icon, Shield, hours } from "../ui.tsx";
 
 const MAPS: Record<MapKind, string> = {
-  riverlands: "Two rivers part every pair of empires, and their fords lie far apart. Walk round for ten minutes, or swim and lose people.",
-  lakeland: "A great lake in the middle. Boats decide who can be reached.",
+  riverlands: "Rivers part the empires, and their fords lie far apart. Walk round, or swim and lose people.",
+  lakeland: "Great lakes everywhere. Boats decide who can be reached.",
   highlands: "Crags and narrow passes, thick with forest. Good country for ambushes.",
 };
 const EFFORT: Record<Effort, string> = { low: "Quick", medium: "Careful", high: "Deep" };
@@ -22,76 +23,66 @@ const estimate = (minutes: number, m: ModelEntry, effort: Effort) => {
 };
 const dollars = (v: number) => (v < 0.01 ? "under $0.01" : `$${v.toFixed(2)}`);
 
-type Slot = { who: string; effort: Effort };
+type Slot = { model: string; effort: Effort };
 
+/** A battle of one's own: a seat to play by hand, friends, models if this arena has keys, and house bots in every seat that is left. */
 export function NewMatch() {
-  const [slots, setSlots] = useState<Slot[]>([{ who: "human", effort: "low" }, { who: "bot:warden", effort: "low" }, { who: "bot:lancer", effort: "low" }, { who: "bot:steward", effort: "low" }]);
+  const [play, setPlay] = useState(true), [name, setName] = useState(""), [friends, setFriends] = useState(0), [slots, setSlots] = useState<Slot[]>([]);
   const [map, setMap] = useState<MapKind>("riverlands"), [seed, setSeed] = useState(() => 1 + Math.floor(Math.random() * 9999)), [minutes, setMinutes] = useState(60);
-  const [name, setName] = useState(""), [passcode, setPasscode] = useState(""), [host, setHost] = useState(false), [error, setError] = useState(""), [busy, setBusy] = useState(false);
-  const [house, setHouse] = useState<Roster | null>(null);
+  const [passcode, setPasscode] = useState(""), [host, setHost] = useState(false), [error, setError] = useState(""), [busy, setBusy] = useState(false), [house, setHouse] = useState<Roster | null>(null);
   useEffect(() => { if (!PREVIEW) roster().then(setHouse, () => {}); }, []);
 
-  const filled = slots.filter((s) => s.who), models = filled.filter((s) => s.who.startsWith("model:")), humans = filled.filter((s) => s.who === "human");
-  const page = usePageClaude(), here = models.length > 0 && models.every((m) => m.who === `model:${PAGE_CLAUDE.id}`);
-  const online = (models.length > 0 && !here) || humans.length > 1 || host;
-  const cost = models.reduce((s, m) => { const e = modelById(m.who.slice(6))!; return s + estimate(minutes, e, m.effort); }, 0);
-  const ready = (id: string) => (id === PAGE_CLAUDE.id ? page : house?.models.find((m) => m.id === id)?.ready ?? false);
-  const set = (i: number, v: Partial<Slot>) => setSlots(slots.map((s, k) => (k === i ? { ...s, ...v } : s)));
+  const page = usePageClaude(), ready = [...(page ? [PAGE_CLAUDE] : []), ...MODELS].filter((m) => m.id === PAGE_CLAUDE.id || house?.models.find((h) => h.id === m.id)?.ready);
+  const here = slots.length > 0 && slots.every((s) => s.model === PAGE_CLAUDE.id), online = (slots.length > 0 && !here) || friends > 0 || host;
+  const cost = slots.reduce((s, m) => s + estimate(minutes, modelById(m.model)!, m.effort), 0), set = (i: number, v: Partial<Slot>) => setSlots(slots.map((s, k) => (k === i ? { ...s, ...v } : s)));
 
   const start = async () => {
     setError("");
-    const seats = filled.map((s): SeatConfig & { name?: string } => s.who === "human" ? { kind: "human", name: name.trim() || "Challenger" } : s.who.startsWith("bot:") ? { kind: "bot", persona: s.who.slice(4) as Persona } : { kind: "model", model: s.who.slice(6), effort: s.effort });
+    const seats: (SeatConfig & { name?: string })[] = [...(play ? [{ kind: "human" as const, name: name.trim() || "Challenger" }] : []), ...Array.from({ length: friends }, (_, i) => ({ kind: "human" as const, name: `Friend ${i + 1}` })), ...slots.map((s) => ({ kind: "model" as const, model: s.model, effort: s.effort }))];
     if (!online) {
-      const used: string[] = [];
-      const names = seats.map((s) => { const base = s.kind === "human" ? s.name! : s.kind === "bot" ? PERSONAS[s.persona].name : modelById(s.model)!.label; let n = base; for (let k = 2; used.includes(n); k++) n = `${base} ${["", "", "II", "III", "IV"][k]}`; used.push(n); return { name: n }; });
-      startLocal({ id: "local", createdAt: Date.now(), seats: seats.map((s) => (s.kind === "human" ? { kind: "human" } : s)), setup: { seed, map, timeLimit: minutes * 60, seats: names } });
+      const own = seats.map((s, i) => ({ name: s.kind === "human" ? s.name! : `${modelById((s as { model: string }).model)!.label}${slots.length > 1 ? ` ${i}` : ""}` })), rest = HOUSES.slice(0, MAX_SEATS - seats.length);
+      startLocal({ id: "local", createdAt: Date.now(), engine: ENGINE, seats: [...seats.map((s) => (s.kind === "human" ? { kind: "human" as const } : s)), ...rest.map((h) => ({ kind: "bot" as const, persona: h.persona }))], setup: { seed, map, timeLimit: minutes * 60, seats: [...own, ...rest.map((h) => ({ name: h.name }))] } });
       go("/local");
       return;
     }
     setBusy(true);
     try {
       const r = await create({ seats, map, seed, minutes, passcode });
-      keep.set(r.id, r.mine); keep.setInvites(r.id, r.invites);
+      keep.set(r.id, play ? r.mine : r.mine.slice(friends ? 1 : 0)); keep.setInvites(r.id, r.invites);
       go(`/m/${r.id}`);
-    } catch (e) { setError(e instanceof Error ? e.message : "The match could not be started."); } finally { setBusy(false); }
+    } catch (e) { setError(e instanceof Error ? e.message : "The battle could not be started."); } finally { setBusy(false); }
   };
 
   return (
     <main className="newmatch">
-      <Vista seed={seed} map={map} seats={Math.max(2, filled.length)} />
+      <Vista seed={seed} map={map} seats={MAX_SEATS} />
       <div className="setup">
-        <h1>New match</h1>
-        <h2>Who takes the field</h2>
-        <ol className="slots">{slots.map((s, i) => {
-          const p = filled.indexOf(s), model = s.who.startsWith("model:");
-          return <li key={i}>
-            <span className="slot-arms">{p >= 0 ? <Shield p={p} size={28} /> : <i />}</span>
-            <select value={s.who} aria-label={`Seat ${i + 1}`} onChange={(e) => set(i, { who: e.target.value })}>
-              <option value="">Empty</option>
-              <option value="human">{humans.length > 1 && s.who === "human" && humans.indexOf(s) > 0 ? "A friend" : "You"}</option>
-              <optgroup label="AI models">{[...(page ? [PAGE_CLAUDE] : []), ...MODELS].map((m) => <option key={m.id} value={`model:${m.id}`} disabled={!ready(m.id)}>{m.label}{ready(m.id) ? "" : PREVIEW ? " (hosted arena only)" : " (no key)"}</option>)}</optgroup>
-              <optgroup label="Scripted house bots">{(Object.keys(PERSONAS) as Persona[]).map((b) => <option key={b} value={`bot:${b}`}>{PERSONAS[b].name}</option>)}</optgroup>
-            </select>
-            {model && !here && <select className="effort" value={s.effort} aria-label="How long it may think" onChange={(e) => set(i, { effort: e.target.value as Effort })}>{(Object.keys(EFFORT) as Effort[]).map((e) => <option key={e} value={e}>{EFFORT[e]}</option>)}</select>}
-            <small>{s.who.startsWith("bot:") ? PERSONAS[s.who.slice(4) as Persona].line.replace("Scripted. ", "") : here && model ? `Plays through your own Claude account, up to ${maxDecisions(minutes, PAGE_CLAUDE)} questions this match. You can advise it as it plays.` : model ? `${modelById(s.who.slice(6))?.maker}. You can advise it as it plays. Longer thought means fewer decisions: the clock keeps running.` : s.who === "human" ? "Mouse and keyboard, or touch." : ""}</small>
-          </li>;
-        })}</ol>
-        {PREVIEW ? <p className="fine">{page ? "Seat Claude to watch a real model play. Other makers’ models need the hosted arena." : "Model seats need the hosted arena and an API key. This preview runs house bots and you, all inside the page."}</p>
-          : house && !house.models.some((m) => m.ready) && <p className="fine">No model keys are set on this server yet, so models cannot be seated. The README explains how to add one.</p>}
-        {humans.length > 0 && <label className="field-row"><span>Your name</span><input value={name} maxLength={20} placeholder="Challenger" onChange={(e) => setName(e.target.value)} /></label>}
-        {models.length > 0 && !here && house?.locked && <label className="field-row"><span>Arena passcode</span><input type="password" autoComplete="off" value={passcode} onChange={(e) => setPasscode(e.target.value)} /></label>}
-        {!PREVIEW && !models.length && humans.length < 2 && <label className="check"><input type="checkbox" checked={host} onChange={(e) => setHost(e.target.checked)} />Host it in the arena, so others can watch</label>}
+        <h1>Your own battle</h1>
+        <p className="fine">You against house bots, or any mix. Bots take every seat you leave.</p>
+        <h2>Who plays</h2>
+        <label className="check"><input type="checkbox" checked={play} onChange={(e) => { setPlay(e.target.checked); if (!e.target.checked) setFriends(0); }} />I play a seat by hand</label>
+        {play && <label className="field-row"><span>Your name</span><input value={name} maxLength={20} placeholder="Challenger" onChange={(e) => setName(e.target.value)} /></label>}
+        {play && !PREVIEW && <div className="field-row"><span>Friends</span><div className="chips" role="radiogroup" aria-label="Friends">{[0, 1, 2, 3].map((n) => <button key={n} role="radio" aria-checked={friends === n} onClick={() => setFriends(n)}>{n || "None"}</button>)}</div></div>}
+        {ready.length > 0 && <>
+          <ol className="slots">{slots.map((s, i) => <li key={i}>
+            <span className="slot-arms"><Shield p={(play ? 1 : 0) + friends + i} size={26} /></span>
+            <select value={s.model} aria-label={`Model ${i + 1}`} onChange={(e) => set(i, { model: e.target.value })}>{ready.map((m) => <option key={m.id} value={m.id}>{m.label}</option>)}</select>
+            <span className="acts">{!here && <select className="effort" value={s.effort} aria-label="How long it may think" onChange={(e) => set(i, { effort: e.target.value as Effort })}>{(Object.keys(EFFORT) as Effort[]).map((e) => <option key={e} value={e}>{EFFORT[e]}</option>)}</select>}<button className="icon-btn" aria-label="Take this model out" onClick={() => setSlots(slots.filter((_, k) => k !== i))}><Icon name="close" size={15} /></button></span>
+          </li>)}</ol>
+          {slots.length < (page && !house ? 2 : 8) && <button className="btn small" onClick={() => setSlots([...slots, { model: ready[0].id, effort: "low" }])}><Icon name="plus" size={15} />Seat a model</button>}
+          {slots.length > 0 && !here && house?.locked && <label className="field-row"><span>Arena passcode</span><input type="password" autoComplete="off" value={passcode} onChange={(e) => setPasscode(e.target.value)} /></label>}
+          {here && <p className="fine">Claude plays through your own account, up to {maxDecisions(minutes, PAGE_CLAUDE)} questions in this battle.</p>}
+        </>}
+        {!PREVIEW && !slots.length && !friends && <label className="check"><input type="checkbox" checked={host} onChange={(e) => setHost(e.target.checked)} />Host it, so others can watch and enter their AIs</label>}
 
         <h2>Where</h2>
-        <div className="chips names" role="radiogroup" aria-label="Map">{(Object.keys(MAPS) as MapKind[]).map((m) => <button key={m} role="radio" aria-checked={map === m} onClick={() => setMap(m)}>{m}</button>)}<button className="link" onClick={() => setSeed(1 + Math.floor(Math.random() * 9999))}>Raise another field</button></div>
-        <p className="fine">{MAPS[map]} Every seat gets the same ground, turned a quarter.</p>
+        <div className="chips names" role="radiogroup" aria-label="Map">{(Object.keys(MAPS) as MapKind[]).map((m) => <button key={m} role="radio" aria-checked={map === m} onClick={() => setMap(m)}>{m}</button>)}<button className="link" onClick={() => setSeed(1 + Math.floor(Math.random() * 9999))}>Another field</button></div>
+        <p className="fine">{MAPS[map]}</p>
         <h2>How long</h2>
         <div className="chips" role="radiogroup" aria-label="Length">{[60, 120, 180].map((m) => <button key={m} role="radio" aria-checked={minutes === m} onClick={() => setMinutes(m)}>{hours(m)}</button>)}</div>
-        <p className="fine">Ten minutes is a month on the field, so {hours(minutes)} is {minutes === 60 ? "half a year" : minutes === 120 ? "a full year" : "a year and a half"}. The match plays on whether or not anyone is watching. Take every rival’s last home to win outright; otherwise the most renown wins.</p>
         <div className="launch">
-          <button className="pill" disabled={filled.length < 2 || busy || (models.length > 0 && !here && house?.locked && !passcode)} onClick={() => void start()}>{busy ? "Starting" : "Start the match"}</button>
-          {filled.length < 2 && <span>Fill at least two seats.</span>}
-          {cost > 0 && <span>Rough API cost for this match: {dollars(cost)}</span>}
+          <button className="pill" disabled={busy || (slots.length > 0 && !here && house?.locked && !passcode)} onClick={() => void start()}>{busy ? "Starting" : "Start the battle"}</button>
+          {cost > 0 && <span>Rough API cost: {dollars(cost)}</span>}
           {error && <span className="error" role="alert">{error}</span>}
         </div>
       </div>

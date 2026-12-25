@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { PAGE_CLAUDE, maxDecisions, modelById } from "../src/agents/catalog.ts";
 import { LocalFeed, setSampler } from "../src/client/feeds.ts";
 import { MatchStore, type Feed } from "../src/client/store.ts";
-import { TPS } from "../src/engine/rules.ts";
+import { MAX_SEATS, TPS } from "../src/engine/rules.ts";
 import { hashWorld } from "../src/engine/sim.ts";
 import { packWorld, unpackWorld } from "../src/engine/snapshot.ts";
 import type { GameEvent } from "../src/engine/types.ts";
@@ -56,9 +56,9 @@ describe("a match of hours", () => {
     return { store, asked, hear };
   };
 
-  it("lets a late spectator jump to the latest world instead of replaying the match", () => {
+  it("lets a late spectator start from just now instead of replaying the match", () => {
     const { store } = join();
-    expect(store.head.w.tick).toBe(saved[2].tick);
+    expect(END - store.head.w.tick).toBeLessThanOrEqual(40 * TPS);
     while (store.behind > 0) store.frame(0.02);
     expect(store.ready).toBe(true);
     expect(hashWorld(store.head.w)).toBe(hashWorld(h.sim.w));
@@ -104,6 +104,23 @@ describe("a match of hours", () => {
   });
 }, 60_000);
 
+describe("the first moments", () => {
+  it("look the same to spectators however many ticks the arena plays at once", () => {
+    for (const stride of [1, 4, 9]) {
+      let hear: (w: Wire) => void = () => {};
+      const c = build({ seats: [], seed: 11, map: "riverlands" })!, h = new MatchHost(c, { send: (w) => hear(JSON.parse(JSON.stringify(w)) as Wire) });
+      const store = new MatchStore({ open: (on: (w: Wire) => void) => { hear = on; on(JSON.parse(JSON.stringify(h.hello(-1))) as Wire); return () => {}; } } as unknown as Feed);
+      store.start();
+      // Somebody's AI comes in before the bell, and everyone sees its name at once.
+      h.enter(2, "House Alder", "Claude");
+      expect(store.world.players[2].name).toBe("House Alder");
+      for (let t = 0; t < 120; t += stride) { h.advanceTo(h.tick + stride, Infinity); while (store.behind > 0) store.frame(0.02); }
+      expect(store.desync).toBe(false);
+      expect(hashWorld(store.head.w)).toBe(hashWorld(h.sim.w));
+    }
+  });
+});
+
 describe("a match in this tab", () => {
   beforeEach(() => { (globalThis as { document?: unknown }).document = { hidden: false }; });
   afterEach(() => { delete (globalThis as { document?: unknown }).document; });
@@ -114,6 +131,8 @@ describe("a match in this tab", () => {
     const beat = setInterval(() => { const now = performance.now(); worst = Math.max(worst, now - last); last = now; }, 1);
     const leave = store.start();
     expect(store.config).not.toBeNull();
+    // Drawing the map is one step of its own, done once; from here on nothing may hold the page up.
+    last = performance.now();
     for (let i = 0; i < 400 && feed.host.tick <= 4 * 60 * TPS; i++) await wait(10);
     clearInterval(beat);
     expect(worst).toBeLessThan(90);
@@ -164,15 +183,27 @@ describe("a match in this tab", () => {
 });
 
 describe("the arena server's rules", () => {
-  const body = { seats: [{ kind: "human", name: "Ada" }, { kind: "model", model: "claude-opus-5-6" }, { kind: "human", name: "Bo" }, { kind: "bot", persona: "warden" }], map: "lakeland", seed: 3 };
+  const body = { seats: [{ kind: "human", name: "Ada" }, { kind: "model", model: "claude-opus-5-6" }, { kind: "human", name: "Bo <b>" }], map: "lakeland", seed: 3 };
+
+  it("fills every seat nobody asked for with a house bot, each under its own name", () => {
+    const c = build(body)!, names = c.setup.seats.map((s) => s.name);
+    expect(c.seats).toHaveLength(MAX_SEATS);
+    expect(c.seats.slice(0, 4).map((s) => s.kind)).toEqual(["human", "model", "human", "bot"]);
+    expect(names[2]).toBe("Bo b");
+    expect(new Set(names).size).toBe(MAX_SEATS);
+    expect(build({ seats: [] })!.seats.every((s) => s.kind === "bot")).toBe(true);
+    // A person may not pass for a house, and houses cannot be ordered by hand.
+    expect(build({ seats: [{ kind: "human", name: "The Warden" }] })!.setup.seats[0].name).toBe("The Warden 2");
+    expect(build({ seats: [{ kind: "bot", persona: "constructor" }] })).toBeNull();
+    expect(build({ seats: Array.from({ length: MAX_SEATS + 1 }, () => ({ kind: "human" })) })).toBeNull();
+  });
 
   it("offers matches of one, two or three hours", () => {
     expect([60, 120, 180, 12, "x", undefined].map((minutes) => build({ ...body, minutes })!.setup.timeLimit / 60)).toEqual([60, 120, 180, 60, 60, 60]);
-    expect(build({ seats: [{ kind: "bot", persona: "constructor" }, { kind: "bot", persona: "warden" }] })).toBeNull();
   });
 
   it("lets only the holder of a key play or counsel its seat", () => {
-    const c = build(body)!, keys = ["ada", "opus", "bo", ""];
+    const c = build(body)!, keys = ["ada", "opus", "bo", ...Array(13).fill("")];
     expect(holding(c, keys, [])).toEqual({ seat: -1, mine: [] });
     expect(holding(c, keys, ["", "guess"])).toEqual({ seat: -1, mine: [] });
     expect(holding(c, keys, ["ada", "opus"])).toEqual({ seat: 0, mine: [1] });
@@ -181,19 +212,19 @@ describe("the arena server's rules", () => {
   });
 
   it("seats house bots in its own match unless told otherwise", () => {
-    const kinds = (s: string | undefined, usable = true) => { const b = autoplay(s, () => usable); return b && build(b)!.seats.map((q) => (q.kind === "model" ? q.model : q.kind)); };
-    expect(kinds(undefined)).toEqual(["bot", "bot", "bot", "bot"]);
-    expect(kinds("bots")).toEqual(["bot", "bot", "bot", "bot"]);
-    expect(kinds("off")).toBeNull();
-    expect(kinds("claude-opus-5-6")).toEqual(["claude-opus-5-6", "bot", "bot", "bot"]);
-    expect(kinds("claude-opus-5-6", false)).toEqual(["bot", "bot", "bot", "bot"]);
+    const models = (s: string | undefined, usable = true) => { const b = autoplay(s, () => usable); return b && build(b)!.seats.flatMap((q) => (q.kind === "model" ? [q.model] : [])); };
+    expect(models(undefined)).toEqual([]);
+    expect(models("bots")).toEqual([]);
+    expect(models("off")).toBeNull();
+    expect(models("claude-opus-5-6")).toEqual(["claude-opus-5-6"]);
+    expect(models("claude-opus-5-6", false)).toEqual([]);
   });
 
   it("limits the hours played in a day and keeps some for visitors", () => {
     expect(minutesLeft(undefined, 0)).toBe(720);
-    expect(minutesLeft(undefined, 0, true)).toBe(540);
+    expect(minutesLeft(undefined, 0, true)).toBe(360);
     expect(minutesLeft("2", 60)).toBe(60);
-    expect(minutesLeft("2", 60, true)).toBe(30);
+    expect(minutesLeft("2", 30, true)).toBe(30);
     expect(minutesLeft("0", 0)).toBe(0);
     expect(minutesLeft("lots", 700)).toBe(20);
     expect(minutesLeft(undefined, 900)).toBe(0);

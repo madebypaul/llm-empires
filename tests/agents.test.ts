@@ -139,9 +139,8 @@ describe("a match with a model in it", () => {
     while (store.behind > 0) store.frame(0.05);
     expect(store.desync).toBe(false);
     expect(hashWorld(store.head.w)).toBe(hashWorld(h.sim.w));
-    store.seek(120); expect(store.world.tick).toBe(120);
-    store.seek(33); expect(store.world.tick).toBe(33);
-    store.seek(290); expect(store.world.tick).toBe(290);
+    // A jump plays through a slice at once and the rest over the next frames.
+    for (const t of [120, 33, 290]) { store.seek(t); for (let i = 0; i < 100 && store.world.tick !== t; i++) store.frame(0); expect(store.world.tick).toBe(t); }
     expect(store.report(d)).toContain("Claude Opus 5.6");
   }, 20_000);
 

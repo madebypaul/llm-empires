@@ -172,6 +172,7 @@ export class Actors {
       const n = w.node[i]; if (n === N.none || n === N.wood || w.amount[i] <= 0) continue;
       const x = (i % SIZE) + 0.5, y = Math.floor(i / SIZE) + 0.5; if (s.eyes >= 0 && !w.vis[s.eyes][i]) continue;
       const name = n === N.stone ? "stone" : n === N.iron ? "iron" : n === N.berries ? "berries" : n === N.fish ? "fish" : "gold", spin = (i * 2.399) % 6.283;
+      if (n === N.fish && s.zoom < 20) continue;
       this.crowd[name].add(x, n === N.fish ? 0.02 + Math.sin(now * 1.6 + i) * 0.03 : heightAt(l, x, y) - 0.03, y, n === N.fish ? 0.9 : 1.2, n === N.fish ? now * 0.35 + i : spin, 0, 0, 0, this.white, 1);
     }
     for (const t of w.traps) { const x = (t.tile % SIZE) + 0.5, y = Math.floor(t.tile / SIZE) + 0.5; if (s.eyes < 0 || t.owner === s.eyes || t.known & (1 << s.eyes)) this.crowd.chain.add(x, footing(l, x, y) + 0.02, y, Math.max(1, 11 / s.zoom), 0.4, 0, 0, 0, this.tints[t.owner], 1); }

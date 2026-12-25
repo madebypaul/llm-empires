@@ -1,7 +1,7 @@
 import { useId, useSyncExternalStore, type CSSProperties, type ReactNode } from "react";
 import { tell, type Part } from "../engine/chronicle.ts";
 import type { GameEvent } from "../engine/types.ts";
-import { TINCTURES } from "./map/palette.ts";
+import { CHARGES, TINCTURES } from "./map/palette.ts";
 import type { MatchStore } from "./store.ts";
 
 export const useMatch = (s: MatchStore) => useSyncExternalStore(s.subscribe, s.snapshot);
@@ -15,10 +15,7 @@ export function Shield({ p, size = 20 }: { p: number; size?: number }) {
       <clipPath id={id}><path d="M1.5 1.5h22v12.6q0 8.8-11 13.4q-11-4.6-11-13.4z" /></clipPath>
       <g clipPath={`url(#${id})`}>
         <path d="M0 0h25v29H0z" fill={t.main} />
-        {t.pattern === "pale" && <path d="M9.5 0h6v29h-6z" fill={t.mark} />}
-        {t.pattern === "fess" && <path d="M0 9h25v6.5H0z" fill={t.mark} />}
-        {t.pattern === "bend" && <path d="M0 0h7.5L25 17v9z" fill={t.mark} />}
-        {t.pattern === "chevron" && <path d="M0 18.5 12.5 9 25 18.5v7L12.5 16 0 25.5z" fill={t.mark} />}
+        <path d={CHARGES[t.pattern]} fill={t.mark} />
       </g>
       <path d="M1.5 1.5h22v12.6q0 8.8-11 13.4q-11-4.6-11-13.4z" fill="none" stroke="rgba(20,13,26,.85)" strokeWidth="2" />
     </svg>
@@ -49,6 +46,7 @@ const PATHS: Record<string, string> = {
   renown: "M4 17.500h16M4.5 14.5 3 7l5 3.500L12 5l4 5.500L21 7l-1.5 7.500z",
   peace: "M3 12l4-4 5 2 5-2 4 4-7 6.500q-2 1.6-4 0zM12 10l-3 3.2",
   tune: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4", north: "M12 3l5 16-5-3.500L7 19z", talk: "M4 5h16v11h-9l-5 4v-4H4z", expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
+  home: "M4 11.500 12 5l8 6.500M6.500 10v9h11v-9M10.500 19v-5h3v5", whole: "M4 6l5-2 6 2 5-2v14l-5 2-6-2-5 2zM9 4v14M15 6v14", book: "M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11", chart: "M4 19h16M6.500 16v-5M12 16V6M17.500 16v-8", blight: "M12 3c1 4 5 5.500 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 .5 1.500 1.500 2 2 2 .5-3 0-5 1-8z", copy: "M9 9h11v11H9zM5 15H4V4h11v1",
   month: "M12 4a8 8 0 1 0 .01 0M12 8v4l3 2",
 };
 export const Icon = ({ name, size = 18 }: { name: keyof typeof PATHS | string; size?: number }) => (

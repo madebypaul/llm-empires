@@ -6,7 +6,7 @@ import { companies, seat } from "../map/renderer.ts";
 export interface Shot { key: string; x: number; y: number; tiles: number; tight: boolean }
 
 const WIDE: Shot = { key: "wide", x: SIZE / 2, y: SIZE / 2 + 6, tiles: SIZE * 0.94, tight: false };
-const DULL = new Set(["begin", "dusk", "dawn", "pact_over", "meanwhile"]);
+const DULL = new Set(["begin", "dusk", "dawn", "pact_over", "meanwhile", "moved"]);
 /** Words and deals happen nowhere in particular, so the view goes to the home of whoever acted. */
 const AT_HOME = new Set(["say", "path", "offer", "declined", "pact", "pact_broken", "trade", "tribute", "counsel", "reply", "research", "unrest", "settlers", "hunger"]);
 
@@ -17,8 +17,9 @@ export const scene = (w: World, e: GameEvent): { x: number; y: number } => (AT_H
  * Where the eye should be: the largest fight, else the last thing worth seeing, else a slow round
  * of the empires at work, so that a quiet hour is still worth watching.
  */
-export function direct(w: World): Shot {
-  const fights = w.battles.filter((b) => w.tick - b.last < 6 * TPS && b.fighters.length > 1);
+export function direct(w: World, only = -1): Shot {
+  const mine = only >= 0 && !!w.players[only]?.alive;
+  const fights = w.battles.filter((b) => w.tick - b.last < 6 * TPS && b.fighters.length > 1 && (!mine || b.sides.includes(only)));
   if (fights.length) {
     const size = (b: World["battles"][number]) => Object.values(b.force).reduce((s, v) => s + v, 0);
     const b = fights.reduce((m, f) => (size(f) > size(m) * 1.3 ? f : m));
@@ -26,12 +27,13 @@ export function direct(w: World): Shot {
   }
   for (let i = w.events.length - 1; i >= 0 && w.tick - w.events[i].tick < 14 * TPS; i--) {
     const e = w.events[i];
-    if (e.weight < 2 || DULL.has(e.type)) continue;
+    if (e.weight < 2 || DULL.has(e.type) || (mine && e.owner !== only && e.other !== only)) continue;
+    if (e.type === "blight") return { ...WIDE, key: `event${e.id}` };
     const at = scene(w, e);
     return { key: `event${e.id}`, x: at.x, y: at.y, tiles: 21, tight: false };
   }
-  const alive = w.players.filter((p) => p.alive), n = Math.floor(w.tick / (22 * TPS));
-  if (!alive.length || n % (alive.length * 2 + 1) === alive.length * 2) return WIDE;
+  const alive = w.players.filter((p) => p.alive && (!mine || p.id === only)), n = Math.floor(w.tick / (22 * TPS));
+  if (!alive.length || (!mine && n % 12 === 11)) return WIDE;
   const p = alive[n % alive.length], home = seat(w, p.id), turn = Math.floor(n / alive.length) % 3;
   if (turn === 1) {
     const army = companies(w, () => true).filter((c) => c.owner === p.id).sort((a, b) => b.units.length - a.units.length)[0];

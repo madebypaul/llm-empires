@@ -1,5 +1,5 @@
 /** Headless matches between house bots, for balancing: npm run sim -- --n 4 --minutes 60 --map riverlands */
-import { Bot, PERSONAS, type Persona } from "../src/agents/bots.ts";
+import { Bot, HOUSES } from "../src/agents/bots.ts";
 import { observe, render } from "../src/agents/observe.ts";
 import { clock, plain, tell } from "../src/engine/chronicle.ts";
 import { TPS } from "../src/engine/rules.ts";
@@ -9,22 +9,22 @@ import type { MapKind } from "../src/engine/types.ts";
 const arg = (k: string, d = "") => { const i = process.argv.indexOf(`--${k}`); return i < 0 ? d : process.argv[i + 1]; };
 const n = Number(arg("n", "1")), seed0 = Number(arg("seed", "1")), limit = Number(arg("minutes", "60")) * 60, stop = Number(arg("until", "0")) * 60 * TPS;
 const maps: MapKind[] = arg("map") ? [arg("map") as MapKind] : ["riverlands", "lakeland", "highlands"];
-const seats = arg("seats", "warden,lancer,steward,corsair").split(",") as Persona[];
+const seats = HOUSES.slice(0, Number(arg("seats", "16")));
 const EVERY = 6 * TPS;
 const wins: Record<string, number> = {}, tally: Record<string, number> = {}, reasons: Record<string, number> = {};
 let ms = 0, total = 0, lateMs = 0, lateTicks = 0, looks = 0, lookMs = 0, worst = 0;
 
 for (let g = 0; g < n; g++) {
   const order = seats.map((_, i) => seats[(i + g) % seats.length]);
-  const w = createWorld({ seed: seed0 + g, map: maps[(seed0 + g) % maps.length], timeLimit: limit, seats: order.map((p) => ({ name: PERSONAS[p].name })) });
-  const sim = new Sim(w), bots = order.map((p) => new Bot(p));
+  const w = createWorld({ seed: seed0 + g, map: maps[(seed0 + g) % maps.length], timeLimit: limit, seats: order.map((p) => ({ name: p.name })) });
+  const sim = new Sim(w), bots = order.map((p) => new Bot(p.persona));
   const last = order.map(() => 0), results = order.map(() => [] as string[]);
   let id = 1;
   const t0 = performance.now();
   while (!w.over && (!stop || w.tick < stop)) {
     const t1 = performance.now();
     for (let p = 0; p < bots.length; p++) {
-      if (w.tick % EVERY !== (p * EVERY) >> 2 || !w.players[p].alive) continue;
+      if (w.tick % EVERY !== Math.floor((p * EVERY) / bots.length) || !w.players[p].alive) continue;
       const a = performance.now(), o = observe(sim, p, last[p], results[p]), d = bots[p].decide(o);
       lookMs += performance.now() - a; looks++;
       last[p] = w.tick;

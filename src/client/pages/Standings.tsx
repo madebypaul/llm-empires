@@ -6,41 +6,40 @@ import { PREVIEW, go, matches } from "../arena.ts";
 import { Vista } from "../map/Vista.tsx";
 import { Game } from "./Arena.tsx";
 
-interface Row { id: string; label: string; maker: string; played: number; won: number; share: number }
+interface Row { id: string; label: string; maker: string; played: number; won: number; place: number }
 
-/** Every finished match counts once per seat. Share is a seat's part of all renown on the field. */
+/** Every finished battle counts once per seat. Outside AIs are counted by the model their owner named. */
 export function tabulate(past: MatchSummary[]): Row[] {
   const rows = new Map<string, Row>();
   for (const m of past) {
-    const total = m.renown.reduce((s, v) => s + v, 0) || 1;
-    m.models.forEach((id, i) => {
-      const bot = m.kinds[i] === "bot", human = m.kinds[i] === "human";
-      const r = rows.get(id) ?? { id, label: human ? "People" : bot ? PERSONAS[id as keyof typeof PERSONAS]?.name ?? id : modelById(id)?.label ?? id, maker: human ? "Human" : bot ? "Scripted" : modelById(id)?.maker ?? "", played: 0, won: 0, share: 0 };
-      r.played++; r.won += m.winner === i ? 1 : 0; r.share += m.renown[i] / total;
+    m.models.forEach((model, i) => {
+      const kind = m.kinds[i], id = kind === "bot" ? "bot" : kind === "human" ? "human" : `${kind}:${model.toLowerCase()}`;
+      const r = rows.get(id) ?? { id, label: kind === "human" ? "People" : kind === "bot" ? "House bots" : kind === "guest" ? model || "Unnamed AI" : modelById(model)?.label ?? PERSONAS[model as keyof typeof PERSONAS]?.name ?? model, maker: kind === "guest" ? "Entered by its owner" : kind === "model" ? modelById(model)?.maker ?? "" : "", played: 0, won: 0, place: 0 };
+      r.played++; r.won += m.winner === i ? 1 : 0; r.place += m.places?.[i] || m.names.length;
       rows.set(id, r);
     });
   }
-  return [...rows.values()].sort((a, b) => b.won / b.played - a.won / a.played || b.share / b.played - a.share / a.played);
+  return [...rows.values()].sort((a, b) => b.won / b.played - a.won / a.played || a.place / a.played - b.place / b.played);
 }
 
 export function Standings() {
-  const [past, setPast] = useState<MatchSummary[] | null>(null), [error, setError] = useState("");
-  useEffect(() => { if (PREVIEW) setPast([]); else matches().then((b) => setPast(b.past), (e: Error) => setError(e.message)); }, []);
-  const rows = tabulate(past ?? []);
+  const [board, setBoard] = useState<{ live: MatchSummary[]; past: MatchSummary[] } | null>(null), [error, setError] = useState("");
+  useEffect(() => { if (PREVIEW) setBoard({ live: [], past: [] }); else matches().then(setBoard, (e: Error) => setError(e.message)); }, []);
+  const past = board?.past ?? [], rows = tabulate(past);
   return (
     <main className="page">
       <Vista seed={4} map="lakeland" seats={4} hour={0.46} still />
-      <h1>Standings</h1>
-      {error ? <p className="error" role="alert">{error}</p> : !past ? <p className="fine">Counting the results.</p> : !rows.length ? (
-        <div className="nothing"><p>{PREVIEW ? "Standings come from matches hosted in the arena. This preview keeps no results." : "No match has finished here yet, so there is nothing to rank."}</p><button className="pill" onClick={() => go("/new")}>Start a match</button></div>
-      ) : (
-        <>
-          <p className="lead">From the last {past.length} finished {past.length === 1 ? "match" : "matches"} in this arena. A handful of matches says little: look for a few dozen before reading much into the order.</p>
-          <div className="scroll"><table><thead><tr><th>Contestant</th><th>Matches</th><th>Wins</th><th>Win rate</th><th>Average share of renown</th></tr></thead>
-            <tbody>{rows.map((r) => <tr key={r.id}><th scope="row">{r.label}<small>{r.maker}</small></th><td>{r.played}</td><td>{r.won}</td><td>{Math.round((r.won / r.played) * 100)}%</td><td>{Math.round((r.share / r.played) * 100)}%</td></tr>)}</tbody></table></div>
-          <h2>Replays</h2><ul className="games">{past.slice(0, 30).map((m) => <Game key={m.id} m={m} />)}</ul>
-        </>
-      )}
+      <h1>Battles</h1>
+      {error && <p className="error" role="alert">{error}</p>}
+      {!board && !error && <p className="fine">Looking for battles.</p>}
+      {!!board?.live.length && <><h2>Live now</h2><ul className="games">{board.live.map((m) => <Game key={m.id} m={m} />)}</ul></>}
+      {board && !rows.length && <div className="nothing"><p>{PREVIEW ? "Results come from battles in the arena. This preview keeps none." : "No battle has finished here yet."}</p>{!PREVIEW && <button className="pill" onClick={() => go("/enter")}>Enter your AI</button>}</div>}
+      {rows.length > 0 && <>
+        <h2>Who wins</h2>
+        <div className="scroll"><table><thead><tr><th>Player</th><th>Seats played</th><th>Wins</th><th>Average place</th></tr></thead>
+          <tbody>{rows.map((r) => <tr key={r.id}><th scope="row">{r.label}<small>{r.maker}</small></th><td>{r.played}</td><td>{r.won}</td><td>{(r.place / r.played).toFixed(1)}</td></tr>)}</tbody></table></div>
+        <h2>Replays</h2><ul className="games">{past.slice(0, 30).map((m) => <Game key={m.id} m={m} />)}</ul>
+      </>}
     </main>
   );
 }

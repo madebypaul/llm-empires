@@ -88,12 +88,12 @@ export class Ground {
         float slope = 1.0 - base.y, y = vWp.y;
         gRock = smoothstep(0.17, 0.4, slope + (nC - 0.5) * 0.24 + (nB - 0.5) * 0.16) * smoothstep(0.12, 0.5, y);
         // Turf: many greens, dry on rises, lush by water.
-        vec3 turf = mix(vec3(0.048, 0.086, 0.018), vec3(0.150, 0.160, 0.044), smoothstep(0.3, 0.72, nA * 0.6 + nB * 0.4 + (nD - 0.5) * 0.35));
-        turf = mix(turf, vec3(0.265, 0.235, 0.085), smoothstep(0.56, 0.8, n1(p * 0.017 + 0.6) + (nC - 0.5) * 0.3) * 0.75);
+        vec3 turf = mix(vec3(0.050, 0.104, 0.020), vec3(0.140, 0.186, 0.046), smoothstep(0.3, 0.72, nA * 0.6 + nB * 0.4 + (nD - 0.5) * 0.35));
+        turf = mix(turf, vec3(0.235, 0.240, 0.080), smoothstep(0.58, 0.84, n1(p * 0.017 + 0.6) + (nC - 0.5) * 0.3) * 0.6);
         turf = mix(turf, vec3(0.050, 0.108, 0.026), smoothstep(0.75, 0.2, y) * 0.55);
         float nE = n1(p * 7.3), blade = n1(vec2(p.x * 9.0, p.y * 3.1)), close = 1.0 - smoothstep(0.012, 0.07, px);
         turf *= 0.70 + nD * 0.38 + nC * 0.22 + ((nE - 0.5) * 0.9 + (blade - 0.5) * 0.7) * close;
-        vec3 hay = mix(vec3(0.105, 0.100, 0.034), vec3(0.265, 0.205, 0.076), smoothstep(0.25, 0.8, nC * 0.45 + nD * 0.3 + n1(vec2(p.x * 0.09 + p.y * 0.03, p.y * 0.21)) * 0.4));
+        vec3 hay = mix(vec3(0.120, 0.128, 0.036), vec3(0.300, 0.268, 0.092), smoothstep(0.25, 0.8, nC * 0.45 + nD * 0.3 + n1(vec2(p.x * 0.09 + p.y * 0.03, p.y * 0.21)) * 0.4));
         turf = mix(turf, hay, smoothstep(0.35, 0.72, cov.g) * (0.55 + 0.4 * smoothstep(0.3, 0.6, nB)));
         vec3 floorc = mix(vec3(0.045, 0.062, 0.016), vec3(0.10, 0.080, 0.032), smoothstep(0.35, 0.7, nC));
         turf = mix(turf, floorc, smoothstep(0.25, 0.75, cov.r) * 0.9);

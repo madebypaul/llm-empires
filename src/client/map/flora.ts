@@ -28,11 +28,11 @@ const TINT = /* glsl */ `
     float h = look.y, sort = look.z;
     if (what < 0.5) { float g = n1(vec2(wp.x + wp.z, wp.y * 0.5) * 1.9); if (sort > 0.1 && sort < 0.5) return mix(vec3(0.42, 0.40, 0.36), vec3(0.06, 0.05, 0.045), smoothstep(0.54, 0.62, n1(vec2(wp.x + wp.z, wp.y * 6.0) * 0.6))) * open; return (sort > 1.1 ? mix(vec3(0.10, 0.075, 0.055), vec3(0.26, 0.125, 0.06), smoothstep(0.4, 1.6, wp.y * 0.6)) : vec3(0.115, 0.088, 0.064)) * (0.55 + g * 0.9) * open; }
     vec3 c;
-    if (sort > 1.5) { float dr = sort - 2.0, tip = open; c = mix(mix(vec3(0.050, 0.078, 0.017), vec3(0.120, 0.155, 0.040), tip), mix(vec3(0.105, 0.088, 0.030), vec3(0.37, 0.265, 0.095), tip), smoothstep(0.1, 0.75, dr)) * (0.55 + n1(wp.xz * 0.23) * 0.9); open = 0.85; }
+    if (sort > 1.5) { float dr = sort - 2.0, tip = open; c = mix(mix(vec3(0.050, 0.078, 0.017), vec3(0.120, 0.155, 0.040), tip), mix(vec3(0.110, 0.112, 0.034), vec3(0.345, 0.305, 0.105), tip), smoothstep(0.1, 0.75, dr)) * (0.55 + n1(wp.xz * 0.23) * 0.9); open = 0.85; }
     else if (sort > 0.75) c = mix(vec3(0.020, 0.044, 0.018), vec3(0.052, 0.082, 0.030), h * 0.7 + n1(wp.xz * 0.09) * 0.45);
     else { c = mix(vec3(0.024, 0.050, 0.015), vec3(0.074, 0.094, 0.026), h * 0.75 + n1(wp.xz * 0.06) * 0.45); if (sort > 0.1) c = c * 1.3 + vec3(0.014, 0.018, 0.0);
       c = mix(c, h < 0.35 ? vec3(0.36, 0.165, 0.035) : h < 0.7 ? vec3(0.42, 0.275, 0.05) : vec3(0.27, 0.075, 0.03), clamp(uAutumn * 1.6 - fract(h * 7.0) * 0.6 - (0.5 - tone) * 0.4, 0.0, 1.0)); }
-    c *= (0.36 + tone * 1.25) * (0.20 + open * 1.02);
+    c *= (0.36 + tone * 1.25) * (0.27 + open * 1.06);
     if (sort > 0.75 && sort < 1.5) c *= 0.9 + 0.2 * tone;
     if (uSnow > 0.01) { if (sort < 0.5) c = mix(c, vec3(0.115, 0.082, 0.062) * (0.5 + tone), smoothstep(0.15, 0.6, uSnow)); if (sort < 1.5) c = mix(c, vec3(0.56, 0.61, 0.70), smoothstep(0.55, 1.0, open + tone * 0.25 - 0.1) * smoothstep(0.25, 0.7, uSnow) * 0.8); else c = mix(c, vec3(0.42, 0.38, 0.30), smoothstep(0.3, 0.8, uSnow) * 0.7); }
     return c;

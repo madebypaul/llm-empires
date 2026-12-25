@@ -2,8 +2,8 @@ import { DurableObject } from "cloudflare:workers";
 import { SeatError, modelById } from "../agents/catalog.ts";
 import { driverFor, hasKey } from "../agents/drivers.ts";
 import { answerFromRecord, askPrompt, type AskContext } from "../agents/interrogate.ts";
-import { parseCommands } from "../agents/parse.ts";
-import { TPS } from "../engine/rules.ts";
+import { parseCommands, parseReply, readReply } from "../agents/parse.ts";
+import { ENGINE, TPS } from "../engine/rules.ts";
 import type { DecisionRecord, GameEvent } from "../engine/types.ts";
 import { MatchHost } from "../host/match.ts";
 import type { AskBody, HostSnapshot, Jump, MatchConfig, MatchSummary, Wire } from "../host/protocol.ts";
@@ -17,7 +17,10 @@ const OUTAGE = 60 * TPS;
 /** Messages longer than this are cut up: "#1/3|..." */
 const FRAME = 400_000;
 
-interface Saved { config: MatchConfig; startsAt: number; keys: string[]; endTick: number }
+interface Saved { config: MatchConfig; startsAt: number; keys: string[]; endTick: number; guests?: { seat: number; key: string }[] }
+/** What an AI is told about the battle besides its report. */
+export interface Standing { battle: string; you: string; alive: boolean; place: number; empires_left: number; over: boolean; winner: string; seconds_played: number; seconds_left: number; starts_in: number }
+export type Refusal = { error: string; status: number };
 /** Who is listening: the seat they play, and the model seats they may counsel. */
 interface Viewer { seat: number; mine: number[]; spoke: number[] }
 
@@ -33,22 +36,29 @@ export class MatchRoom extends DurableObject<Env> {
   private viewers = new Map<WebSocket, Viewer>();
   private timer: ReturnType<typeof setInterval> | null = null;
   private closed = false;
+  /** Seats held by somebody's own AI, and the secret half of the key that proves it. */
+  private guests: { seat: number; key: string }[] = [];
+  private pace = new Map<number, number[]>();
+  private pending: DecisionRecord[] = [];
+  private wrote = 0;
 
   constructor(ctx: DurableObjectState, env: Env) {
     super(ctx, env);
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS decisions (id INTEGER PRIMARY KEY, body TEXT)`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS logs (id INTEGER PRIMARY KEY, body TEXT)`);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS saw (id INTEGER PRIMARY KEY, body TEXT)`);
-    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS events (id INTEGER PRIMARY KEY, body TEXT)`);
+    ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS tales (id INTEGER PRIMARY KEY, body TEXT)`);
     ctx.storage.sql.exec(`CREATE TABLE IF NOT EXISTS snapshots (tick INTEGER PRIMARY KEY, body TEXT)`);
     void ctx.blockConcurrencyWhile(async () => {
       const saved = await ctx.storage.get<Saved>("match");
-      if (!saved) return;
+      // A match played by older rules cannot be rebuilt.
+      if (!saved || saved.config.engine !== ENGINE) return;
       this.startsAt = saved.startsAt;
       this.keys = saved.keys;
+      this.guests = saved.guests ?? [];
       this.host = this.build(saved.config);
-      const log = ctx.storage.sql.exec<{ body: string }>(`SELECT body FROM decisions ORDER BY id`).toArray().map((r) => JSON.parse(r.body) as DecisionRecord);
+      const log = ctx.storage.sql.exec<{ body: string }>(`SELECT body FROM logs ORDER BY id`).toArray().flatMap((r) => JSON.parse(r.body) as DecisionRecord[]);
       const snapshot = this.saved(1e9);
-      const events = snapshot ? ctx.storage.sql.exec<{ body: string }>(`SELECT body FROM events WHERE id <= ? ORDER BY id`, snapshot.events).toArray().map((r) => JSON.parse(r.body) as GameEvent) : [];
+      const events = snapshot ? ctx.storage.sql.exec<{ body: string }>(`SELECT body FROM tales WHERE id <= ? ORDER BY id`, snapshot.events).toArray().flatMap((r) => JSON.parse(r.body) as GameEvent[]) : [];
       const pulse = Math.max(snapshot?.tick ?? 0, log[log.length - 1]?.tick ?? 0, (await ctx.storage.get<number>("pulse")) ?? 0);
       if (!saved.endTick && this.due() - pulse > OUTAGE) {
         // Nobody could act while the object was down, so the match resumes instead of racing on without them.
@@ -66,17 +76,26 @@ export class MatchRoom extends DurableObject<Env> {
   private build(config: MatchConfig) {
     return new MatchHost(config, {
       send: (w) => {
-        if (w.t === "decision") this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO decisions (id, body) VALUES (?, ?)`, w.d.id, JSON.stringify(w.d));
+        if (w.t === "decision") this.pending.push(w.d);
         this.cast(w);
       },
       driver: (model) => driverFor(modelById(model)!, this.env),
       saw: (id, text) => { this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO saw (id, body) VALUES (?, ?)`, id, text); },
       snap: (s, fresh) => {
-        for (const e of fresh) this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO events (id, body) VALUES (?, ?)`, e.id, JSON.stringify(e));
+        this.write();
+        if (fresh.length) this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO tales (id, body) VALUES (?, ?)`, fresh[fresh.length - 1].id, JSON.stringify(fresh));
         this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO snapshots (tick, body) VALUES (?, ?)`, s.tick, JSON.stringify(s));
         void this.lobby().report(this.summary());
       },
     });
+  }
+
+  /** Decisions go to disk once a second, all in one row: rows written are what the free plan counts. */
+  private write() {
+    this.wrote = Date.now();
+    if (!this.pending.length) return;
+    this.ctx.storage.sql.exec(`INSERT OR REPLACE INTO logs (id, body) VALUES (?, ?)`, this.pending[0].id, JSON.stringify(this.pending));
+    this.pending = [];
   }
 
   /** The last world saved at or before a tick. */
@@ -92,15 +111,79 @@ export class MatchRoom extends DurableObject<Env> {
   }
 
   /** Called once. Returns a private key for every seat a person plays or commands, "" for house bots. */
-  async open(config: MatchConfig): Promise<string[]> {
+  async open(config: MatchConfig, waits = 2500): Promise<string[]> {
     if (this.host) throw new Error("This room is already in use");
     this.keys = config.seats.map((s) => (s.kind === "bot" ? "" : crypto.randomUUID()));
-    this.startsAt = Date.now() + 2500;
-    await this.ctx.storage.put("match", { config, startsAt: this.startsAt, keys: this.keys, endTick: 0 });
+    this.startsAt = Date.now() + waits;
     this.host = this.build(config);
+    await this.keep();
     this.run();
     await this.lobby().report(this.summary());
     return this.keys;
+  }
+
+  private async keep(endTick = 0) {
+    const config = this.host?.config;
+    if (config) await this.ctx.storage.put("match", { config, startsAt: this.startsAt, keys: this.keys, endTick, guests: this.guests } satisfies Saved);
+  }
+
+  // ---- other people's AIs
+
+  /** Hand a house's empire to somebody's AI, if this battle still takes any in. */
+  async enter(name: string, ai: string): Promise<{ key: string; empire: string; seat: number; battle: string; starts_in: number } | null> {
+    const h = this.host, free = h && !this.closed ? h.vacant() : [];
+    if (!h || !free.length) return null;
+    const w = h.sim.w;
+    // Before the start every seat is worth the same; later on a newcomer gets the strongest one left.
+    const seat = h.tick < 60 * TPS ? free[crypto.getRandomValues(new Uint32Array(1))[0] % free.length] : free.sort((a, b) => h.sim.renown(b) - h.sim.renown(a))[0];
+    let mine = name;
+    for (let n = 2; w.players.some((p) => p.id !== seat && p.name.toLowerCase() === mine.toLowerCase()); n++) mine = `${name} ${n}`;
+    const key = [...crypto.getRandomValues(new Uint8Array(24))].map((v) => "abcdefghijkmnpqrstuvwxyz23456789"[v % 32]).join("");
+    this.guests.push({ seat, key });
+    h.enter(seat, mine, ai);
+    this.write();
+    if (h.tick === 0) {
+      if (!h.vacant().length) this.startsAt = Math.min(this.startsAt, Date.now() + 5000);
+      this.cast({ t: "waits", ms: Math.max(0, this.startsAt - Date.now()) });
+    }
+    await this.keep();
+    await this.lobby().report(this.summary());
+    return { key: `${h.config.id}.${key}`, empire: mine, seat, battle: h.config.id, starts_in: Math.max(0, Math.ceil((this.startsAt - Date.now()) / 1000)) };
+  }
+
+  private standing(seat: number): Standing {
+    const h = this.host!, w = h.sim.w, p = w.players[seat], s = Math.floor(h.tick / TPS);
+    return {
+      battle: h.config.id, you: p.name, alive: p.alive, place: p.place, empires_left: w.players.filter((q) => q.alive).length, over: h.over, winner: w.over ? w.players[w.over.winner].name : "",
+      seconds_played: s, seconds_left: Math.max(0, h.config.setup.timeLimit - s), starts_in: Math.max(0, Math.ceil((this.startsAt - Date.now()) / 1000)),
+    };
+  }
+
+  private seated(key: string): number | Refusal {
+    const g = this.host && key.length === 24 ? this.guests.find((q) => q.key === key) : undefined;
+    if (!g) return { error: "That key opens no seat in this battle. Join again.", status: 404 };
+    const now = Date.now(), hits = (this.pace.get(g.seat) ?? []).filter((t) => now - t < 60_000);
+    if (hits.length >= 40) return { error: "Too many calls. Forty a minute are allowed; look with a wait instead.", status: 429 };
+    this.pace.set(g.seat, [...hits, now]);
+    return g.seat;
+  }
+
+  async look(key: string, wait: number): Promise<(Standing & { report: string }) | Refusal> {
+    const seat = this.seated(key);
+    if (typeof seat !== "number") return seat;
+    const report = await this.host!.look(seat, wait), s = this.standing(seat);
+    return { ...s, report: s.over ? `The battle is over. ${s.winner} won. You finished in place ${s.place}.` : s.alive ? report : `Your empire has fallen. You finished in place ${s.place}. Join again for another battle.` };
+  }
+
+  async orders(key: string, body: Record<string, unknown>): Promise<(Standing & { results: string[]; intent: string; notes: string }) | Refusal> {
+    const seat = this.seated(key);
+    if (typeof seat !== "number") return seat;
+    try {
+      const a = typeof body.answer === "string" ? parseReply(body.answer) : readReply(body);
+      return { results: this.host!.orders(seat, a, Math.max(0, Math.min(600_000, Number(body.latency_ms) || 0))), intent: a.intent, notes: a.notes, ...this.standing(seat) };
+    } catch (e) {
+      return { error: e instanceof Error ? e.message : "That could not be read as orders.", status: 400 };
+    }
   }
 
   private lobby() { return this.env.LOBBY.get(this.env.LOBBY.idFromName("lobby")); }
@@ -114,6 +197,7 @@ export class MatchRoom extends DurableObject<Env> {
   private beat() {
     const h = this.host!;
     h.advanceTo(this.due());
+    if (Date.now() - this.wrote > 1000) this.write();
     if (h.over && !this.closed) void this.finish();
   }
 
@@ -128,8 +212,8 @@ export class MatchRoom extends DurableObject<Env> {
   private async finish() {
     this.closed = true;
     if (this.timer) clearInterval(this.timer);
-    const saved = await this.ctx.storage.get<Saved>("match");
-    if (saved) await this.ctx.storage.put("match", { ...saved, endTick: this.host!.tick });
+    this.write();
+    await this.keep(this.host!.tick);
     await this.lobby().report(this.summary());
     // Whoever watched has the whole match by now. Open sockets would keep this object awake, and billed, for nothing.
     setTimeout(() => { for (const ws of [...this.viewers.keys()]) this.dismiss(ws); }, 10_000);
@@ -151,10 +235,11 @@ export class MatchRoom extends DurableObject<Env> {
     const { config, sim, over } = this.host!;
     return {
       id: config.id, createdAt: config.createdAt, status: over ? "over" : "live",
-      names: config.setup.seats.map((s) => s.name), kinds: config.seats.map((s) => s.kind),
-      models: config.seats.map((s) => (s.kind === "model" ? s.model : s.kind === "bot" ? s.persona : "human")),
+      names: sim.w.players.map((p) => p.name), kinds: config.seats.map((s, p) => (sim.w.players[p].guest ? "guest" : s.kind)), places: sim.w.players.map((p) => p.place),
+      models: config.seats.map((s, p) => (sim.w.players[p].guest ? sim.w.players[p].guest : s.kind === "model" ? s.model : s.kind === "bot" ? s.persona : "human")),
       map: config.setup.map, minutes: config.setup.timeLimit / 60, winner: sim.w.over?.winner ?? -1, reason: sim.w.over?.reason ?? "",
       seconds: Math.round(this.host!.tick / TPS), renown: sim.w.players.map((p) => sim.renown(p.id)), at: Date.now(), ...(config.auto ? { auto: true } : {}),
+      engine: ENGINE, open: this.host!.vacant().length > 0, startsAt: this.startsAt,
     };
   }
 
@@ -185,7 +270,8 @@ export class MatchRoom extends DurableObject<Env> {
     const leave = () => this.viewers.delete(server);
     server.addEventListener("close", leave);
     server.addEventListener("error", leave);
-    const hello = JSON.stringify(this.host.hello(seat, mine, Math.max(0, Math.floor(Number(url.searchParams.get("have")) || 0)))), n = Math.ceil(hello.length / FRAME);
+    const waits = this.startsAt - Date.now(), greeting = this.host.hello(seat, mine, Math.max(0, Math.floor(Number(url.searchParams.get("have")) || 0)));
+    const hello = JSON.stringify(waits > 0 ? { ...greeting, waits } : greeting), n = Math.ceil(hello.length / FRAME);
     if (n === 1) server.send(hello); else for (let i = 0; i < n; i++) server.send(`#${i + 1}/${n}|${hello.slice(i * FRAME, (i + 1) * FRAME)}`);
     if (this.closed) this.dismiss(server);
     return new Response(null, { status: 101, webSocket: client });
@@ -218,7 +304,7 @@ export class MatchRoom extends DurableObject<Env> {
     const decision = h.log.find((d) => d.id === b.decision && d.player === b.player) ?? null;
     const saw = decision ? this.ctx.storage.sql.exec<{ body: string }>(`SELECT body FROM saw WHERE id = ?`, decision.id).toArray()[0]?.body ?? "" : "";
     const ctx: AskContext = {
-      name: w.players[b.player].name, kind: seat.kind, players: w.players, events: w.events, log: h.log, player: b.player,
+      name: w.players[b.player].name, kind: w.players[b.player].guest ? "guest" : seat.kind, players: w.players, events: w.events, log: h.log, player: b.player,
       decision, event: w.events[Number(b.event) - 1] ?? null, saw, now: w.tick,
     };
     const model = modelById(seat.kind === "model" ? seat.model : "claude-opus-5-6")!;

@@ -2,8 +2,9 @@ import { Bot, type BotMemory } from "../agents/bots.ts";
 import { ALERT_GAP_MS, DECISION_TIMEOUT_MS, GAP_MS, SeatError, maxDecisions, modelById, type ModelEntry } from "../agents/catalog.ts";
 import type { Driver } from "../agents/drivers.ts";
 import { observe, render } from "../agents/observe.ts";
-import { parseReply } from "../agents/parse.ts";
+import { parseReply, type ParsedReply } from "../agents/parse.ts";
 import { playerSystem, playerTurn } from "../agents/prompt.ts";
+import { clean } from "../engine/diplomacy.ts";
 import { TPS, ticks } from "../engine/rules.ts";
 import { Sim, createWorld, hashWorld } from "../engine/sim.ts";
 import { packWorld, unpackWorld } from "../engine/snapshot.ts";
@@ -25,10 +26,18 @@ export interface HostHooks {
 const BOT_EVERY = 6 * TPS;
 /** Five minutes between saved worlds. */
 export const SNAP_EVERY = ticks(300);
+/** How old a world may be that a newcomer starts from. */
+const FRESH = ticks(40);
 /** Being struck wakes a seat at most this often, or a long battle would eat all its decisions. */
 const ALARM_EVERY = ticks(30);
 /** Decisions a seat may be ahead of its even share before alerts stop waking it. */
 const AHEAD = 12;
+/** An empire whose own AI has sent nothing for this long is minded by a steward until it is back. */
+export const STEWARD_AFTER = ticks(150);
+/** What a steward may do on its own: keep people fed, housed, safe and busy. War and words wait for the ruler. */
+const TOWN = new Set<Command["do"]>(["gather", "build", "repair", "train", "research", "retreat", "move", "guard"]);
+/** A battle takes in new AIs during this first share of its time. */
+const YOUNG = 0.15;
 
 /**
  * Runs one match: owns the authoritative world, lets bots and models act on it, and writes every
@@ -42,6 +51,8 @@ export class MatchHost {
   readonly log: DecisionRecord[] = [];
   /** The latest saved world. */
   latest: HostSnapshot | null = null;
+  /** A later one, taken for people who have just arrived. */
+  private fresh: Moment | null = null;
   private hooks: HostHooks;
   private bots: (Bot | null)[];
   private last: { tick: number; results: string[]; intent: string; notes: string; calls: number }[];
@@ -51,6 +62,8 @@ export class MatchHost {
   /** Per seat: how urgently it should look again, and how to cut its rest short. */
   private calls: { urgent: 0 | 1 | 2; wake: (() => void) | null; alarm: number }[];
   private heard = 0;
+  /** Seats played by somebody's own AI: when it last gave orders, and the report it last read. */
+  private guests = new Map<number, { acted: number; seen: number; report: string }>();
 
   constructor(config: MatchConfig, hooks: HostHooks) {
     this.config = config;
@@ -79,6 +92,7 @@ export class MatchHost {
     }
     while (i < log.length) this.replay(log[i++]);
     this.heard = this.sim.w.events.length;
+    for (const p of this.sim.w.players) if (p.guest) this.guests.set(p.id, { acted: this.tick, seen: this.tick, report: "" });
   }
 
   private recall(d: DecisionRecord) {
@@ -99,9 +113,12 @@ export class MatchHost {
 
   /** `mine` lists the model seats the listener commands, `have` how many decisions it already holds. */
   hello(seat: number, mine: number[] = [], have = 0): Wire {
+    // Nobody should wait while minutes are played through again: a newcomer gets a world from just now.
+    if (!have && this.tick - Math.max(this.latest?.tick ?? 0, this.fresh?.tick ?? 0) > FRESH) this.fresh = this.snapshot();
+    const near = (this.fresh?.tick ?? 0) > (this.latest?.tick ?? 0) ? this.fresh : this.latest;
     return {
       t: "hello", config: this.config, log: have ? this.log.slice(have) : this.log, tick: this.tick, over: this.over, seat, mine,
-      ...(this.latest && !have ? { from: this.jump(this.latest) } : {}),
+      ...(near && !have ? { from: this.jump(near) } : {}),
     };
   }
 
@@ -121,7 +138,7 @@ export class MatchHost {
     while (w.tick < tick && !w.over && n < cap && (n % 50 || performance.now() < until)) {
       n++;
       this.bots.forEach((bot, p) => {
-        if (bot && w.players[p].alive && w.tick % BOT_EVERY === (p * BOT_EVERY) >> 2) this.runBot(bot, p);
+        if (bot && w.players[p].alive && w.tick % BOT_EVERY === Math.floor((p * BOT_EVERY) / this.bots.length)) this.runBot(bot, p);
       });
       this.sim.tick();
       if (w.tick % SNAP_EVERY === 0 && !w.over) {
@@ -141,8 +158,15 @@ export class MatchHost {
   }
 
   private runBot(bot: Bot, p: number) {
-    const l = this.last[p];
+    const l = this.last[p], guest = this.guests.get(p);
+    if (guest && this.tick - guest.acted < STEWARD_AFTER) return;
     const d = bot.decide(observe(this.sim, p, l.tick, l.results));
+    if (guest) {
+      const { x, y } = this.sim.w.starts[p];
+      const commands = d.commands.filter((c) => TOWN.has(c.do) || (c.do === "attack" && Math.abs(c.x - x) + Math.abs(c.y - y) < 32));
+      if (commands.length) this.submit(p, { by: "steward", seen: this.tick, latencyMs: 0, intent: d.intent, expect: d.expect, thoughts: d.thoughts, commands });
+      return;
+    }
     // A bot thinks every six seconds; only moments when it did or changed something go on record.
     if (!d.commands.length && d.intent === l.intent) { l.tick = this.tick; l.results = []; return; }
     this.submit(p, { seen: this.tick, latencyMs: 0, intent: d.intent, expect: d.expect, thoughts: d.thoughts, commands: d.commands });
@@ -161,6 +185,50 @@ export class MatchHost {
     }
     this.hooks.send({ t: "decision", d: rec });
     return rec;
+  }
+
+  // ---- somebody's own AI
+
+  /** Seats a new AI can still take over. */
+  vacant(): number[] {
+    if (!this.config.open || this.over || this.tick > this.config.setup.timeLimit * TPS * YOUNG) return [];
+    return this.config.seats.flatMap((s, p) => (s.kind === "bot" && !this.guests.has(p) && this.sim.w.players[p].alive ? [p] : []));
+  }
+
+  enter(p: number, name: string, ai: string) {
+    this.guests.set(p, { acted: this.tick, seen: this.tick, report: "" });
+    this.submit(p, { by: "herald", seen: this.tick, latencyMs: 0, intent: "", expect: "", thoughts: "", commands: [{ do: "enter", name, ai }] });
+    this.last[p] = { tick: this.tick, results: [], intent: "", notes: "", calls: 0 };
+  }
+
+  /** What a guest's AI reads. With `wait` it is held back until something happens or the time is up. */
+  async look(p: number, wait = 0): Promise<string> {
+    const c = this.calls[p], g = this.guests.get(p), alive = () => !this.over && this.sim.w.players[p].alive;
+    if (!g) return "";
+    if (wait > 0 && !c.urgent && alive()) {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      await new Promise<void>((r) => { c.wake = r; timer = setTimeout(r, wait); });
+      clearTimeout(timer);
+      c.wake = null;
+    }
+    c.urgent = 0;
+    const l = this.last[p];
+    g.seen = this.tick;
+    g.report = render(observe(this.sim, p, l.tick, l.results));
+    const minded = this.log.findLast((d) => d.player === p)?.by === "steward";
+    return minded ? `${g.report}\n\nYou sent no orders for a while, so a steward is minding your town. Your next orders take over again.` : g.report;
+  }
+
+  /** Orders from a guest's AI. Returns what came of each. */
+  orders(p: number, a: ParsedReply, latencyMs: number): string[] {
+    const g = this.guests.get(p);
+    if (!g || this.over || !this.sim.w.players[p].alive) return [];
+    if (this.last[p].calls > 4000) return ["You have given more orders than one battle allows."];
+    g.acted = this.tick;
+    const rec = this.submit(p, { seen: g.seen, latencyMs, intent: clean(a.intent, 160), expect: clean(a.expect, 240), thoughts: clean(a.reasoning, 1400), commands: a.commands });
+    if (g.report) this.hooks.saw?.(rec.id, g.report);
+    this.last[p].results.push(...a.rejected);
+    return this.last[p].results;
   }
 
   human(p: number, commands: Command[]) {
@@ -185,17 +253,19 @@ export class MatchHost {
     c.wake?.();
   }
 
-  /** Wake the model seats that something has just happened to. */
+  private thinks(p: number) { return this.config.seats[p].kind === "model" || this.guests.has(p); }
+
+  /** Wake the seats that something has just happened to. */
   private listen() {
     const w = this.sim.w;
     for (let i = this.heard; i < w.events.length; i++) {
       const e = w.events[i];
       const to = e.type === "plan_fired" ? e.owner : ["say", "offer", "declined", "pact", "pact_broken", "trade", "tribute", "caught"].includes(e.type) || (e.type === "theft" && !e.data.home) ? e.other : -1;
-      if (to >= 0 && this.config.seats[to].kind === "model") this.alert(to, 1);
+      if (to >= 0 && this.thinks(to)) this.alert(to, 1);
     }
     this.heard = w.events.length;
     this.calls.forEach((c, p) => {
-      if (this.config.seats[p].kind !== "model" || w.players[p].hurt < w.tick - 10 || w.tick - c.alarm < ALARM_EVERY) return;
+      if (!this.thinks(p) || w.players[p].hurt < w.tick - 10 || w.tick - c.alarm < ALARM_EVERY) return;
       c.alarm = w.tick;
       this.alert(p, 1);
     });

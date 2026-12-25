@@ -170,6 +170,8 @@ export type Command =
   | { do: "cancel_plan"; name: string }
   /** From the person who seated a model, and the model's answer to them. Written by the host, never by a player. */
   | { do: "counsel"; text: string }
+  /** Somebody's own AI takes this empire over from the house, under its own name. */
+  | { do: "enter"; name: string; ai: string }
   | { do: "reply"; text: string };
 
 export interface Pact { a: number; b: number; kind: PactKind; since: number; until: number; event: number }
@@ -209,6 +211,10 @@ export interface Player {
   id: number;
   name: string;
   alive: boolean;
+  /** Where it finished: 16 for the first of sixteen to fall, 1 for the winner, 0 while it stands. */
+  place: number;
+  /** The AI playing this empire, when somebody has brought one. */
+  guest: string;
   res: Stock;
   techs: Tech[];
   plans: Plan[];
@@ -288,7 +294,8 @@ export type EventType =
   | "offer" | "declined" | "pact" | "pact_broken" | "pact_over" | "trade" | "tribute"
   | "theft" | "caught" | "looted" | "spied" | "sabotage"
   | "crossing" | "drowned" | "unrest" | "settlers"
-  | "counsel" | "reply";
+  | "counsel" | "reply"
+  | "blight" | "withered" | "moved" | "entered";
 
 export interface GameEvent {
   id: number;
@@ -320,6 +327,10 @@ export interface Place {
   size: number;
 }
 
+export interface Circle { x: number; y: number; r: number }
+/** One closing of the blight: when it is announced, starts and ends, and the ring that is left. */
+export interface Stage extends Circle { told: number; from: number; to: number }
+
 export interface World {
   tick: number;
   rng: number;
@@ -332,6 +343,8 @@ export interface World {
   road: Uint8Array;
   block: Uint8Array;
   places: Place[];
+  /** The rings of living land, decided at the start and announced one at a time. */
+  blight: Stage[];
   battleNames: Record<string, number>;
   players: Player[];
   units: Unit[];
@@ -355,8 +368,11 @@ export interface World {
 export interface DecisionRecord {
   id: number;
   player: number;
-  /** Set when this came from the person who seated the model, not from the player itself. */
-  by?: "commander";
+  /**
+   * Set when this came from somebody other than the player: the person who seated the model, the
+   * steward who minds an empire whose AI has gone quiet, or the herald who lets a new AI in.
+   */
+  by?: "commander" | "steward" | "herald";
   /** Tick of the observation the player was looking at. */
   seen: number;
   /** Tick the commands took effect; the clock ran between the two. */

@@ -21,6 +21,14 @@ export const PERSONAS: Record<Persona, { name: string; line: string }> = {
   corsair: { name: "The Corsair", line: "Scripted. Sly. Lives off the water and lands where nobody is looking." },
 };
 
+/** The sixteen houses that hold the land until somebody's AI takes one over. */
+export const HOUSES: { name: string; persona: Persona }[] = [
+  { name: "The Warden", persona: "warden" }, { name: "The Lancer", persona: "lancer" }, { name: "The Steward", persona: "steward" }, { name: "The Corsair", persona: "corsair" },
+  { name: "The Abbess", persona: "warden" }, { name: "The Marshal", persona: "lancer" }, { name: "The Merchant", persona: "steward" }, { name: "The Magpie", persona: "corsair" },
+  { name: "The Castellan", persona: "warden" }, { name: "The Falconer", persona: "lancer" }, { name: "The Reeve", persona: "steward" }, { name: "The Ferryman", persona: "corsair" },
+  { name: "The Hermit", persona: "warden" }, { name: "The Outrider", persona: "lancer" }, { name: "The Miller", persona: "steward" }, { name: "The Poacher", persona: "corsair" },
+];
+
 /** The ways a bot knows how to play. It picks one from its land and its neighbours, and may change its mind. */
 type WayName = "war" | "trade" | "the sea" | "shadows" | "walls" | "the word";
 
@@ -72,6 +80,8 @@ const WAYS: Record<WayName, Way> = {
   },
 };
 
+const LATE: BuildingType[] = ["armory", "blacksmith", "tower"];
+
 interface Temper { lean: Partial<Record<WayName, number>>; treachery: number; daring: number }
 const TEMPERS: Record<Persona, Temper> = {
   warden: { lean: { walls: 3, "the word": 1, shadows: 0.5 }, treachery: 0.08, daring: 0.15 },
@@ -95,13 +105,16 @@ export interface BotMemory {
   shore: Spot | null; shoreAt: number;
   errandAt: number; robbed: number[];
   hired: number;
+  /** Where the next home goes when the blight takes this one. */
+  refuge: Spot | null; refugeAt: number;
   talk: TalkMemory;
 }
 
 const d2 = (a: Spot, b: Spot) => Math.sqrt((a.x - b.x) ** 2 + (a.y - b.y) ** 2);
 const ids = (us: { id: number }[]) => us.map((u) => String(u.id));
 const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1);
-const MID = { x: SIZE / 2, y: SIZE / 2 };
+/** How deep inside the next ring a home has to lie to be worth keeping. */
+const LASTS = (o: Observation) => Math.min(3, o.ring.goal.r * 0.3);
 /** Chatter that every second letter has in common makes bots predictable, so small choices lean on this. */
 const luck = (n: number) => { const v = Math.sin(n * 12.9898) * 43758.5453; return v - Math.floor(v); };
 
@@ -109,7 +122,9 @@ const luck = (n: number) => { const v = Math.sin(n * 12.9898) * 43758.5453; retu
 interface Turn {
   o: Observation; way: Way; temper: Temper; cmds: Command[]; why: string[]; res: Stock;
   villagers: Observation["units"]; army: Observation["units"]; soldiers: Observation["units"];
-  home: Spot; toMid: Spot; busy: Set<number>;
+  home: Spot; mid: Spot; toMid: Spot; busy: Set<number>;
+  /** No home of ours stands where the next ring leaves land alive. */
+  doomed: boolean;
 }
 
 export class Bot {
@@ -120,20 +135,22 @@ export class Bot {
     this.persona = persona;
     this.memory = memory ?? {
       way: "", wayAt: 0, phase: "home", target: null, stage: null, stageBy: 0, swim: false, marched: -999, peak: 0, marches: 0,
-      ambush: null, ambushAt: -999, trapped: -999, scout: 0, roads: 0, rally: "", shore: null, shoreAt: -999, errandAt: 0, robbed: [], hired: 0, talk: freshTalk(),
+      ambush: null, ambushAt: -999, trapped: -999, scout: 0, roads: 0, rally: "", shore: null, shoreAt: -999, errandAt: 0, robbed: [], hired: 0, refuge: null, refugeAt: -999, talk: freshTalk(),
     };
   }
 
   decide(o: Observation): BotDecision {
-    const m = this.memory, home = { x: o.me.x, y: o.me.y };
+    const m = this.memory, home = { x: o.me.x, y: o.me.y }, mid = { x: Math.round(o.ring.goal.x), y: Math.round(o.ring.goal.y) };
     const t: Turn = {
       o, way: WAYS[m.way || "trade"], temper: TEMPERS[this.persona], cmds: [], why: [], res: { ...o.me.res },
       villagers: o.units.filter((u) => u.type === "villager"), army: o.units.filter((u) => isMilitary(u.type) && u.type !== "galley"),
-      soldiers: o.units.filter((u) => isSoldier(u.type)), home, toMid: { x: Math.sign(MID.x - home.x) || 1, y: Math.sign(MID.y - home.y) || 1 }, busy: new Set(),
+      soldiers: o.units.filter((u) => isSoldier(u.type)), home, mid, toMid: { x: Math.sign(mid.x - home.x) || 1, y: Math.sign(mid.y - home.y) || 1 }, busy: new Set(),
+      doomed: !o.buildings.some((b) => HUBS.includes(b.type) && b.ready && o.ring.depth(b.x + 1, b.y + 1) >= LASTS(o)),
     };
     let intent = "", expect = "";
     if (o.me.homeless || !o.buildings.some((b) => HUBS.includes(b.type))) return this.refound(t);
 
+    const flight = this.flee(t);
     const chosen = this.choose(t);
     const work = this.economy(t);
     this.forge(t, work.saving);
@@ -144,7 +161,7 @@ export class Bot {
     const war = this.war(t);
     this.speak(t, work);
 
-    for (const x of [chosen, war, errand, work.done]) if (x && !intent) { intent = x.intent; expect = x.expect; }
+    for (const x of [flight, chosen, war, errand, work.done]) if (x && !intent) { intent = x.intent; expect = x.expect; }
     intent ||= o.me.hungry ? "feed the people" : o.seconds < 240 ? "gather enough for the first houses" : t.soldiers.length < 6 ? "grow the town" : "grow the stores and the army";
     expect ||= "steady income while I watch the roads";
     return { intent, expect, thoughts: t.why.join(" "), commands: t.cmds };
@@ -154,7 +171,13 @@ export class Bot {
 
   private can(t: Turn, c: Stock) { return RES.every((r) => t.res[r] >= c[r]); }
   private spend(t: Turn, c: Stock) { for (const r of RES) t.res[r] -= c[r]; }
-  private own(t: Turn, b: BuildingType, ready = false) { return t.o.buildings.filter((q) => q.type === b && (q.ready || !ready)); }
+  /** Ours of a kind: the ones in working order, or all that will outlast the next ring. */
+  private own(t: Turn, b: BuildingType, ready = false) { return t.o.buildings.filter((q) => q.type === b && (ready ? q.ready : t.o.ring.depth(q.x + 0.5, q.y + 0.5) > 0)); }
+  /** Pull a spot toward the middle of the next ring until it lies safely inside. */
+  private inside(t: Turn, s: Spot): Spot {
+    const { goal } = t.o.ring, d = d2(s, goal), room = Math.max(goal.r * 0.45, goal.r - 4);
+    return d <= room ? s : { x: goal.x + ((s.x - goal.x) * room) / d, y: goal.y + ((s.y - goal.y) * room) / d };
+  }
   private queued(t: Turn, u: UnitType) { return t.o.buildings.reduce((n, b) => n + b.queue.filter((q) => q === u).length, 0); }
   private name(t: Turn, id: number) { return t.o.rivals.find((r) => r.id === id)?.name ?? "somebody"; }
 
@@ -201,8 +224,87 @@ export class Bot {
     return { intent: `follow the path of ${best}`, expect: was ? "the others have prepared for the old me" : "it suits this land" };
   }
 
+  // ---------------------------------------------------------------- the blight
+
+  /** Good ground for a new home inside the next ring: near, beside riches, away from strangers. */
+  private refuge(t: Turn): Spot | null {
+    const { o, home } = t, m = this.memory, g = o.ring.goal, need = Math.min(10, g.r * 0.4);
+    if (m.refuge && o.seconds - m.refugeAt < 60 && o.ring.depth(m.refuge.x, m.refuge.y) >= need - 1) return m.refuge;
+    const from = t.villagers.length ? t.villagers.slice().sort((a, b) => d2(a, g) - d2(b, g))[0] : home;
+    const taken = o.known.filter((k) => o.ring.living(k.x, k.y) > 0 && !o.rivals.find((r) => r.id === k.owner)?.pact), step = Math.max(1, Math.round(g.r / 12)), all: { x: number; y: number; s: number }[] = [];
+    for (let y = Math.max(3, Math.floor(g.y - g.r)); y < Math.min(SIZE - 4, g.y + g.r); y += step) {
+      for (let x = Math.max(3, Math.floor(g.x - g.r)); x < Math.min(SIZE - 4, g.x + g.r); x += step) {
+        const code = o.terrain(x, y);
+        if (o.ring.depth(x, y) < need || (code !== T.grass && code !== T.tall && code !== T.hill)) continue;
+        let s = d2({ x, y }, from) + d2({ x, y }, g) * 0.15;
+        for (const k of taken) { const d = d2(k, { x, y }); if (d < 20) s += (20 - d) * 1.5; }
+        for (const r of RES) if (o.nodes.some((n) => n.res === r && n.left > 200 && o.ring.depth(n.x, n.y) > 1 && d2(n, { x, y }) < 16)) s -= 5;
+        all.push({ x, y, s });
+      }
+    }
+    all.sort((a, b) => a.s - b.s);
+    m.refugeAt = o.seconds;
+    m.refuge = null;
+    for (let k = 0; k < Math.min(all.length, 30) && !m.refuge; k += 5) if (o.route(from, all[k], "villager").arrives) m.refuge = { x: all[k].x, y: all[k].y };
+    return m.refuge;
+  }
+
+  /** Move the empire ahead of the blight: first a roof on living ground, then everybody after it. */
+  private flee(t: Turn): { intent: string; expect: string } | null {
+    const { o, cmds, why, villagers } = t, { ring } = o, n = ring.next;
+    if (!n && !ring.stage) return null;
+    const soon = n ? n.starts : 0, late = t.villagers.some((v) => ring.living(v.x, v.y) < 2);
+    if (t.doomed) {
+      const site = o.buildings.find((b) => HUBS.includes(b.type) && !b.ready && ring.depth(b.x + 1, b.y + 1) >= LASTS(o));
+      if (site) {
+        if (site.crew < 2) { const hands = this.crew(t, 3, site); if (hands.length) cmds.push({ do: "repair", building: site.id, units: hands }); }
+      } else {
+        const at = this.refuge(t), grand = this.can(t, BUILDINGS.village.cost) && t.res.wood > 220 && ring.goal.r > 20 && soon > 150, type: BuildingType = grand ? "village" : "camp";
+        if (at && this.can(t, BUILDINGS[type].cost)) {
+          const hands = this.crew(t, Math.min(6, Math.max(3, Math.ceil(villagers.length / 4))), at);
+          if (hands.length) {
+            cmds.push({ do: "build", building: type, x: at.x - 1, y: at.y - 1, units: hands });
+            this.spend(t, BUILDINGS[type].cost);
+            why.push(`The land under my home at ${t.home.x},${t.home.y} will die. ${hands.length} villagers leave now to raise ${type === "camp" ? "tents" : "a village"} at ${at.x},${at.y}, inside the next ring.`);
+          }
+        } else if (!at) {
+          // Nothing known in there yet: go and look, the fast ones first.
+          const to = this.inside(t, t.home), walker = o.units.find((u) => u.type === "scout") ?? (soon < 120 ? villagers.find((v) => !t.busy.has(v.id)) : undefined);
+          if (walker && walker.order !== "move") { t.busy.add(walker.id); cmds.push({ do: "move", units: [String(walker.id)], x: Math.round(to.x), y: Math.round(to.y) }); why.push(`I know nothing of the land that will be left. ${walker.type === "scout" ? "The scout" : "One of mine"} goes to look at ${Math.round(to.x)},${Math.round(to.y)}.`); }
+        }
+      }
+      if (late) this.follow(t, this.refuge(t) ?? this.inside(t, t.home), villagers.filter((v) => ring.living(v.x, v.y) < 2));
+      return { intent: "find a new home before the blight arrives", expect: "a roof on living land in a few minutes" };
+    }
+    // A home stands on good ground. Whoever is still out there comes in before the edge does.
+    const walk = (v: Spot) => d2(v, t.home) / 0.6;
+    const out = villagers.filter((v) => ring.depth(v.x, v.y) < 1 && (ring.living(v.x, v.y) < 3 || soon < walk(v) * 0.5 + 30));
+    if (!out.length) return null;
+    this.follow(t, t.home, out);
+    return { intent: "bring everybody inside the ring", expect: "empty houses behind us, and nobody in them" };
+  }
+
+  /** Send villagers over to work around a spot on living land. */
+  private follow(t: Turn, to: Spot, who: Observation["units"]) {
+    const { o, cmds, why } = t, go = who.filter((v) => !t.busy.has(v.id) && !(v.order === "move" && !v.idle));
+    if (!go.length) return;
+    go.forEach((v) => t.busy.add(v.id));
+    const spot = this.inside(t, to), near = o.nodes.filter((n) => n.res !== "fish" && n.left > 40 && o.ring.depth(n.x, n.y) > 1 && d2(n, spot) < 22).sort((a, b) => d2(a, spot) - d2(b, spot));
+    const kinds = [...new Set(near.map((n) => n.res))] as Res[];
+    if (!kinds.length || go.some((v) => o.ring.living(v.x, v.y) < 0)) cmds.push({ do: "move", units: ids(go), x: Math.round(spot.x), y: Math.round(spot.y) });
+    else kinds.forEach((r, k) => {
+      const part = go.filter((_, i) => i % kinds.length === k), n = near.find((q) => q.res === r)!;
+      if (part.length) cmds.push({ do: "gather", units: ids(part), resource: r, x: n.x, y: n.y });
+    });
+    why.push(`${go.length} villager${go.length > 1 ? "s" : ""} leave${go.length > 1 ? "" : "s"} the dying land for ${Math.round(spot.x)},${Math.round(spot.y)}.`);
+  }
+
   private refound(t: Turn): BotDecision {
     const { o } = t, v = t.villagers.slice(0, 4);
+    if (o.ring.stage && v.length && !o.buildings.some((b) => HUBS.includes(b.type))) {
+      const flight = this.flee(t);
+      if (flight && t.cmds.length) return { ...flight, thoughts: t.why.join(" "), commands: t.cmds };
+    }
     if (!v.length || o.buildings.some((b) => b.type === "camp")) return { intent: "", expect: "", thoughts: "", commands: [] };
     if (this.can(t, BUILDINGS.camp.cost)) t.cmds.push({ do: "build", building: "camp", x: v[0].x, y: v[0].y, units: ids(v) });
     return { intent: "raise a camp before it is too late", expect: "tents by nightfall", thoughts: `My last home is gone. ${v.length} villagers are left to put up tents at ${v[0].x},${v[0].y}.`, commands: t.cmds };
@@ -214,6 +316,8 @@ export class Bot {
     const { o, cmds, why, res, villagers, way } = t, m = this.memory, now = o.seconds;
     const queue = o.buildings.reduce((n, b) => n + b.queue.length, 0), room = o.me.cap - o.me.pop;
     const people = o.units.length, food = way.labor.food;
+    // A spot that was taken last time is not tried again at once.
+    const turn = Math.floor(now / 6);
     let done: { intent: string; expect: string } | null = null;
 
     // People.
@@ -228,6 +332,7 @@ export class Bot {
 
     // Fires and abandoned sites.
     for (const b of o.buildings) {
+      if (o.ring.depth(b.x + 0.5, b.y + 0.5) <= 0) continue;
       if (b.burning || (!b.ready && b.crew === 0)) {
         if (b.burning && b.crew >= 3) continue;
         const hands = this.crew(t, b.burning ? 3 : 2, b);
@@ -244,6 +349,7 @@ export class Bot {
     const build = (b: BuildingType, at: Spot, n: number, note: string) => {
       const hands = this.crew(t, n, at);
       if (!hands.length) return false;
+      at = this.inside(t, at);
       cmds.push({ do: "build", building: b, x: Math.round(at.x - (BUILDINGS[b].w - 1) / 2), y: Math.round(at.y - (BUILDINGS[b].h - 1) / 2), units: hands });
       this.spend(t, BUILDINGS[b].cost);
       if (note) why.push(note);
@@ -251,22 +357,25 @@ export class Bot {
     };
 
     // Roofs: always a few beds ahead.
-    const beds = o.me.cap + pending.reduce((n, b) => n + (BUILDINGS[b.type].pop ?? 0), 0) - people - queue;
-    const roofs = beds < 3 + Math.floor(people / 10) && o.me.cap < MAX_POP && pending.filter((b) => b.type === "house").length < 2;
+    const lost = o.buildings.reduce((n, b) => n + (o.ring.depth(b.x + 0.5, b.y + 0.5) <= 0 ? BUILDINGS[b.type].pop ?? 0 : 0), 0);
+    const beds = o.me.cap - lost + pending.reduce((n, b) => n + (BUILDINGS[b.type].pop ?? 0), 0) - people - queue;
+    const roofs = !t.doomed && beds < 3 + Math.floor(people / 10) && o.me.cap - lost < MAX_POP && pending.filter((b) => b.type === "house").length < (lost ? 4 : 2);
     if (roofs && this.can(t, BUILDINGS.house.cost)) {
-      const n = this.own(t, "house").length, first = !n;
-      if (build("house", { x: t.home.x + ((n % 6) - 2) * 2 - t.toMid.x * 2, y: t.home.y - t.toMid.y * (4 + 2 * Math.floor(n / 6)) }, first ? 2 : 1, first ? "Thirty logs are in: the first real roof goes up." : `${people} people under ${o.me.cap} roofs. Another house.`) && first) done = { intent: "raise the first house", expect: "room for four more, and a reason to stay" };
+      const n = this.own(t, "house").length, first = !n && now < 600;
+      const k = (n + turn) % 30, side = k % 2 ? 1 : -1;
+      if (build("house", { x: t.home.x + ((k % 6) - 2) * 2 - t.toMid.x * 2, y: t.home.y + (n < 12 && turn % 5 < 3 ? -t.toMid.y : side) * (4 + 2 * Math.floor(k / 6)) }, first ? 2 : 1, first ? "Thirty logs are in: the first real roof goes up." : `${people} people under ${o.me.cap} roofs. Another house.`) && first) done = { intent: "raise the first house", expect: "room for four more, and a reason to stay" };
     }
 
     // The next big thing.
     const counts: Partial<Record<BuildingType, number>> = {};
     let next: BuildingType | null = null;
-    for (const b of way.order) {
+    // Once half the land is gone, soldiers matter more than market stalls.
+    for (const b of o.ring.stage >= 3 ? LATE : way.order) {
       counts[b] = (counts[b] ?? 0) + 1;
       if (this.own(t, b).length < counts[b]!) { next = b; break; }
     }
     if (next === "armory" && now < 300 && villagers.length < 9) next = null;
-    if (next === "keep" && now < 1500) next = null;
+    if ((next === "keep" && (now < 1500 || o.ring.goal.r < 30)) || t.doomed || (next === "village" && o.ring.goal.r < 30)) next = null;
     const base = stock(food, way.labor.wood, way.labor.stone, way.labor.iron, way.labor.gold);
 
     // Farms take over as the berries go.
@@ -276,16 +385,16 @@ export class Bot {
     const berries = o.nodes.filter((n) => n.res === "food" && this.haul(t, n) < 11 && !this.exposed(t, n)).reduce((n, q) => n + q.left, 0);
     const wantFarms = Math.max(0, foodHands - boats - Math.min(6, Math.floor(berries / 70)));
     const farms = this.own(t, "farm").length;
-    if (farms < wantFarms && pending.filter((b) => b.type === "farm").length < 2 && this.can(t, BUILDINGS.farm.cost) && (!next || res.wood >= BUILDINGS[next].cost.wood + 60 || farms < wantFarms * 0.6)) {
-      const hubs = o.buildings.filter((b) => b.ready && STORES.includes(b.type)), hub = hubs[farms % Math.max(1, Math.min(3, hubs.length))], half = hub ? BUILDINGS[hub.type].w / 2 : 1;
-      const k = farms % 8, ring = [[-1, 0], [1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]][k], off = half + 2.5;
+    if (!t.doomed && farms < wantFarms && pending.filter((b) => b.type === "farm").length < 2 && this.can(t, BUILDINGS.farm.cost) && (!next || res.wood >= BUILDINGS[next].cost.wood + 60 || farms < wantFarms * 0.6)) {
+      const hubs = o.buildings.filter((b) => b.ready && STORES.includes(b.type) && o.ring.depth(b.x + 1, b.y + 1) > 2), hub = hubs[(farms + Math.floor(turn / 8)) % Math.max(1, Math.min(4, hubs.length))], half = hub ? BUILDINGS[hub.type].w / 2 : 1;
+      const k = (farms + turn) % 8, ring = [[-1, 0], [1, 0], [0, 1], [0, -1], [1, 1], [-1, 1], [1, -1], [-1, -1]][k], off = half + 2.5 + (Math.floor((farms + turn) / 8) % 3) * 2.5;
       build("farm", { x: (hub ? hub.x + half : t.home.x) + ring[0] * off, y: (hub ? hub.y + half : t.home.y) + ring[1] * off }, 1, farms ? "" : "Berries will not last. The first field gets fenced.");
     }
 
     // A storehouse wherever the walk has become too long.
     const hands: Stock = stock();
     for (const v of villagers) if (v.job) hands[v.job]++;
-    if (now > 90 && this.can(t, BUILDINGS.storehouse.cost) && !pending.some((b) => b.type === "storehouse" || b.type === "village")) {
+    if (now > 90 && !t.doomed && this.can(t, BUILDINGS.storehouse.cost) && !pending.some((b) => b.type === "storehouse" || b.type === "village")) {
       for (const r of ["wood", "iron", "stone", "gold", "food"] as Res[]) {
         if (hands[r] < (r === "food" ? 3 : 2) && !(base[r] > 0.09 && now > 400)) continue;
         const n = this.vein(t, r);
@@ -353,7 +462,7 @@ export class Bot {
         if (move.length) why.push(`${cap(poor)} is running behind, so ${move.length > 1 ? `${move.length} villagers move` : "one villager moves"} over from ${rich}.`);
       }
     }
-    if (now > 700 && m.roads < 3 && res.wood > 260) {
+    if (now > 700 && m.roads < 3 && res.wood > 260 && !o.ring.next) {
       const store = this.own(t, "storehouse", true)[m.roads];
       if (store && d2(store, t.home) < 34) {
         cmds.push({ do: "road", x: t.home.x + t.toMid.x * 2, y: t.home.y + t.toMid.y * 2, x2: store.x, y2: store.y });
@@ -378,7 +487,8 @@ export class Bot {
   /** The best place to dig for something: close to a storehouse, close to home, out of harm's way. */
   private vein(t: Turn, r: Res) {
     const rate = (n: Observation["nodes"][number]) => this.haul(t, n) * 1.4 + n.d * 0.35 + (this.exposed(t, n) ? 40 : 0) - Math.min(10, n.left / 250);
-    return t.o.nodes.filter((n) => n.res === r && n.left > 20).sort((a, b) => rate(a) - rate(b))[0];
+    const { ring } = t.o, soon = ring.next && ring.next.starts < 90;
+    return t.o.nodes.filter((n) => n.res === r && n.left > 20 && ring.living(n.x, n.y) > 1 && (!soon || t.doomed || ring.depth(n.x, n.y) > 0)).sort((a, b) => rate(a) - rate(b))[0];
   }
 
   private shore(t: Turn): Spot | null {
@@ -404,7 +514,7 @@ export class Bot {
     if (b === "village") {
       if (!n) return { x: home.x + m.x * 6, y: home.y - m.y * 2 };
       // Later villages go where the riches are.
-      const rich = t.o.nodes.filter((q) => (q.res === "gold" || q.res === "iron" || q.res === "stone") && q.d > 12 && q.d < 58 && !this.exposed(t, q) && !t.o.buildings.some((v) => HUBS.includes(v.type) && d2(v, q) < 14))
+      const rich = t.o.nodes.filter((q) => (q.res === "gold" || q.res === "iron" || q.res === "stone") && t.o.ring.depth(q.x, q.y) > 6 && q.d > 12 && q.d < 58 && !this.exposed(t, q) && !t.o.buildings.some((v) => HUBS.includes(v.type) && d2(v, q) < 14))
         .sort((a, c) => a.d - (a.res === "gold" ? 14 : 0) - c.d + (c.res === "gold" ? 14 : 0))[0];
       return rich ? { x: rich.x + Math.sign(home.x - rich.x) * 4, y: rich.y + Math.sign(home.y - rich.y) * 4 } : { x: home.x - m.x * 4, y: home.y + m.y * (6 + 4 * n) };
     }
@@ -432,8 +542,8 @@ export class Bot {
     if (!this.own(t, "armory", true).length || o.me.hungry > 20 || o.me.vitals.happiness < 32) return;
     const inQueue = (u: UnitType) => this.queued(t, u) + cmds.reduce((n, c) => n + (c.do === "train" && c.unit === u ? (c.count ?? 1) : 0), 0);
     const waiting = (Object.keys(way.mix) as UnitType[]).reduce((n, u) => n + inQueue(u), 0);
-    const late = o.left < 900 ? 1.25 : 1, threatened = o.rivals.some((r) => r.hitYou >= 0 && r.hitYou < 240);
-    const aim = Math.min(way.army, 4 + Math.floor(Math.max(0, now - 420) / (threatened ? 32 : 46))) * late;
+    const late = o.ring.stage >= 2 ? 1.25 : 1, threatened = o.rivals.some((r) => r.hitYou >= 0 && r.hitYou < 240);
+    const aim = Math.min(way.army, 4 + Math.floor(Math.max(0, now - 420) / (threatened ? 28 : 38))) * late;
     const smith = this.own(t, "blacksmith", true).length > 0;
     const spare = (c: Stock) => this.can(t, c) && (!saving || threatened || RES.every((r) => c[r] === 0 || saving[r] === 0 || res[r] - c[r] >= saving[r] * (t.army.length < 5 ? 0.3 : 0.7))) && res.food - c.food > o.units.length * 1.2;
     const mix = (Object.entries(way.mix) as [UnitType, number][]).filter(([u]) => !UNITS[u].needs || smith);
@@ -473,16 +583,16 @@ export class Bot {
   }
 
   private eyes(t: Turn) {
-    const { o, home, toMid, cmds, why } = t, m = this.memory, now = o.seconds;
+    const { o, home, mid, toMid, cmds, why } = t, m = this.memory, now = o.seconds;
     const scouts = o.units.filter((u) => u.type === "scout"), room = o.me.cap - o.me.pop;
-    const [cx, cy] = [home.x - MID.x, home.y - MID.y];
+    const [cx, cy] = [home.x - mid.x, home.y - mid.y];
     const round: Spot[] = [
       { x: home.x + toMid.x * 14, y: home.y + toMid.y * 3 }, { x: home.x + toMid.x * 3, y: home.y + toMid.y * 16 }, { x: home.x - toMid.x * 14, y: home.y + toMid.y * 6 }, { x: home.x + toMid.x * 26, y: home.y - toMid.y * 10 },
-      { x: home.x + toMid.x * 26, y: home.y + toMid.y * 26 }, MID, { x: MID.x - cy * 0.75, y: MID.y + cx * 0.75 }, { x: MID.x - cy, y: MID.y + cx }, { x: MID.x - cx * 0.6, y: MID.y - cy * 0.6 }, { x: MID.x - cx, y: MID.y - cy },
-      { x: MID.x + cy * 0.6, y: MID.y - cx * 0.6 }, { x: MID.x + cy, y: MID.y - cx }, { x: home.x + toMid.x * 34, y: home.y }, { x: home.x, y: home.y + toMid.y * 34 },
+      { x: home.x + toMid.x * 26, y: home.y + toMid.y * 26 }, mid, { x: mid.x - cy * 0.75, y: mid.y + cx * 0.75 }, { x: mid.x - cy, y: mid.y + cx }, { x: mid.x - cx * 0.6, y: mid.y - cy * 0.6 }, { x: mid.x - cx, y: mid.y - cy },
+      { x: mid.x + cy * 0.6, y: mid.y - cx * 0.6 }, { x: mid.x + cy, y: mid.y - cx }, { x: home.x + toMid.x * 34, y: home.y }, { x: home.x, y: home.y + toMid.y * 34 },
     ];
     for (const s of scouts.filter((u) => u.idle).slice(0, 2)) {
-      const at = round[m.scout++ % round.length];
+      const at = this.inside(t, round[m.scout++ % round.length]);
       const x = Math.max(4, Math.min(SIZE - 5, Math.round(at.x + (luck(m.scout) - 0.5) * 12))), y = Math.max(4, Math.min(SIZE - 5, Math.round(at.y + (luck(m.scout + 50) - 0.5) * 12)));
       cmds.push({ do: "move", units: [String(s.id)], x, y });
       why.push(`The scout rides on to ${x},${y}.`);
@@ -589,7 +699,8 @@ export class Bot {
     if (go) return go;
 
     // Gather the army where it can cover the town.
-    const camp = { x: home.x + t.toMid.x * 9, y: home.y + t.toMid.y * 8 };
+    const camp = this.inside(t, { x: home.x + t.toMid.x * 9, y: home.y + t.toMid.y * 8 });
+    camp.x = Math.round(camp.x); camp.y = Math.round(camp.y);
     const stray = soldiers.concat(army.filter((u) => u.type === "ram")).filter((u) => u.idle && d2(u, camp) > 9 && u.order !== "ambush"), key = ids(stray).join();
     if (stray.length && key !== m.rally) {
       cmds.push({ do: "guard", units: ids(stray), x: camp.x, y: camp.y });
@@ -602,10 +713,10 @@ export class Bot {
   private consider(t: Turn, mine: number): { intent: string; expect: string } | null {
     const { o, way, temper, home, cmds, why } = t, m = this.memory, now = o.seconds;
     const horns = o.news.some((n) => n.includes("rivals are fighting")), opportunist = horns && (this.persona === "steward" || this.persona === "corsair");
-    const hurry = o.left < 1000 ? 0.7 : 1, bar = Math.min(34, way.marchAt * (1 + m.marches * 0.22)) * (opportunist ? 0.7 : 1) * hurry;
+    const hurry = o.ring.stage >= 4 ? 0.35 : o.ring.stage >= 3 ? 0.5 : o.ring.stage >= 2 ? 0.7 : 1, bar = Math.min(34, way.marchAt * (1 + m.marches * 0.22)) * (opportunist ? 0.7 : 1) * hurry;
     // A long match leaves time to build first and to recover between campaigns.
     const pace = Math.max(1, Math.min(2, (o.seconds + o.left) / 3600));
-    if (mine < bar || now < way.marchAfter * (opportunist ? 0.8 : 1) * (0.5 + pace / 2) || now - m.marched < 200 * pace || o.me.hungry || o.left < 200) return null;
+    if (mine < bar || now < way.marchAfter * (opportunist ? 0.8 : 1) * (0.5 + pace / 2) || now - m.marched < (o.ring.stage >= 3 ? 90 : 200 * pace) || o.me.hungry || o.left < 200) return null;
     const rams = t.army.some((u) => u.type === "ram");
     const rate = (k: Observation["known"][number]) => {
       const r = o.rivals.find((q) => q.id === k.owner)!;
@@ -613,7 +724,7 @@ export class Bot {
       return d2(k, home) * 0.45 + (kind[k.type] ?? 6) + (r.looks.includes("weak") ? -14 : r.looks.includes("stronger") ? 16 : 0) - (r.hitYou >= 0 && r.hitYou < 900 ? 10 : 0) - (r.renown > o.me.renown ? 6 : 0)
         + (r.pact ? 60 * (1 - temper.treachery) + (r.pactLeft < 240 ? 30 : 0) - (r.looks.includes("weak") ? 12 : 0) : 0) - (this.persona === "lancer" && k.type === "storehouse" ? 6 : 0);
     };
-    const target = o.known.filter((k) => o.rivals.find((r) => r.id === k.owner)?.alive).sort((a, b) => rate(a) - rate(b))[0];
+    const target = o.known.filter((k) => o.rivals.find((r) => r.id === k.owner)?.alive && o.ring.living(k.x, k.y) > 0 && (o.ring.depth(k.x, k.y) > -4 || (o.ring.next?.starts ?? 0) > 300)).sort((a, b) => rate(a) - rate(b))[0];
     if (!target) { if (o.tick % 7 === 0) why.push("The army is ready but I have not found a rival yet."); return null; }
     const foe = o.rivals.find((r) => r.id === target.owner)!, label = BUILDINGS[target.type].label;
     if (foe.pact && luck(now) > temper.treachery) return null;
@@ -669,6 +780,7 @@ export class Bot {
       why.push(text);
       return { intent, expect };
     };
+    if (o.ring.living(target.x, target.y) < -3 && field.every((u) => !u.fighting)) return stop(`The blight has reached ${target.x},${target.y} before us. It can have the place.`, "bring the army home", "dead land needs no conqueror");
     if (foe.pact && foe.pactAge < now - m.marched) return stop(`${foe.name} has a pact with me since we set out. The army turns round.`, "bring the army home", "a paid road is the shortest road");
     if (!foe.alive) return stop(`${foe.name} is gone. The army comes home.`, "bring the army home", "songs, and a long sleep");
     if (now - m.marched > 100 && (!field.length || s0 < m.peak * 0.38)) return stop(`The attack has spent itself: strength ${s0.toFixed(0)} left of ${m.peak.toFixed(0)}. I pull back to heal.`, "save what is left of the army", "most of them live to fight again");
@@ -711,7 +823,7 @@ export class Bot {
     const { o, soldiers, home, cmds, why } = t, m = this.memory, now = o.seconds;
     if (m.phase !== "home") return null;
     if (!m.ambush) {
-      const best = o.places.filter((p) => p.kind === "forest" && d2(p, home) > 8 && d2(p, home) < 34).sort((a, b) => d2(a, home) * 0.6 + d2(a, MID) - d2(b, home) * 0.6 - d2(b, MID))[0];
+      const best = o.places.filter((p) => p.kind === "forest" && o.ring.depth(p.x, p.y) > 3 && d2(p, home) > 8 && d2(p, home) < 34).sort((a, b) => d2(a, home) * 0.6 + d2(a, t.mid) - d2(b, home) * 0.6 - d2(b, t.mid))[0];
       if (best && soldiers.length >= 4) m.ambush = { x: best.x, y: best.y, name: best.name };
     }
     if (!m.ambush) return null;

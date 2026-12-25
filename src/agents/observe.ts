@@ -1,3 +1,4 @@
+import { bite, blightStage, depth, nextRing, ringAt } from "../engine/blight.ts";
 import { clock, describeCondition, goods, heard, plain } from "../engine/chronicle.ts";
 import { placeName } from "../engine/map.ts";
 import { findPath, tileCost } from "../engine/path.ts";
@@ -5,12 +6,12 @@ import {
   BUILDINGS, OFFER_FOR, RES, SIZE, STRENGTH, TECHS, TPS, UNITS, calendar, daylight, drownChance, harvest, isMilitary, isSoldier, season,
 } from "../engine/rules.ts";
 import { domainOf, tileOf, type Sim } from "../engine/sim.ts";
-import { N, T, type BuildingType, type Offer, type PactKind, type Res, type Stock, type Tech, type Unit, type UnitType } from "../engine/types.ts";
+import { N, T, type BuildingType, type Circle, type Offer, type PactKind, type Res, type Stock, type Tech, type Unit, type UnitType } from "../engine/types.ts";
 import { impression } from "../engine/vitals.ts";
 
 export interface Letter { id: number; from: number; text: string; ago: number; private: boolean; answered: boolean; reply: number }
 /** `gate` lies on the dry road a little short of the goal, `bank` where a swimmer would enter the water. */
-export interface Route { walk: number; swim: number; water: number; gate: { x: number; y: number }; bank: { x: number; y: number } }
+export interface Route { walk: number; swim: number; water: number; arrives: boolean; gate: { x: number; y: number }; bank: { x: number; y: number } }
 
 /** Everything one player may know at one moment. House bots and models get exactly the same view. */
 export interface Observation {
@@ -18,6 +19,14 @@ export interface Observation {
   seconds: number;
   left: number;
   /** Date in the world, how light it is, and what the fields yield. */
+  /**
+   * The living land now, the next ring once it is announced, and the ring that decides where a
+   * home has a future. `depth` tells how many tiles a spot lies inside that ring, less than 0 outside.
+   */
+  ring: {
+    now: Circle; stage: number; stages: number; next: (Circle & { starts: number; ends: number; last: boolean }) | null; news: number; goal: Circle;
+    loss: { units: number; walls: number }; depth: (x: number, y: number) => number; living: (x: number, y: number) => number;
+  };
   date: { day: number; month: string; year: number; light: number; season: string; harvest: number };
   me: {
     id: number; name: string; res: Stock; pop: number; cap: number; techs: Tech[]; renown: number; x: number; y: number; broken: number;
@@ -121,7 +130,7 @@ export function observe(sim: Sim, p: number, since = 0, results: string[] = []):
     if (["plan_set", "say", "offer", "counsel", "reply", "begin"].includes(e.type) || (e.owner === p && e.type === "path")) continue;
     const told = heard(e, p);
     if (told) news.push(`${clock(e.tick / TPS)} ${plain(told, w.players)}`);
-    else if (e.type === "battle") news.push(`${clock(e.tick / TPS)} Horns and smoke near ${e.data.place}: rivals are fighting each other there.`);
+    else if (e.type === "battle" && Math.abs(e.x - home.x) + Math.abs(e.y - home.y) < 110) news.push(`${clock(e.tick / TPS)} Horns and smoke near ${e.data.place}: rivals are fighting each other there.`);
   }
 
   const letters: Letter[] = [], said: Observation["said"] = [], replied = new Set<number>(), spokeTo = new Set<number>();
@@ -138,6 +147,7 @@ export function observe(sim: Sim, p: number, since = 0, results: string[] = []):
     }
   }
 
+  const now = ringAt(w.blight, w.tick), next = nextRing(w.blight, w.tick), goal = next ?? now, stage = blightStage(w.blight, w.tick), unknown = w.blight.find((s) => w.tick < s.told);
   const at = (q: { x: number; y: number }) => tileOf(Math.max(0, Math.min(SIZE - 1, q.x)), Math.max(0, Math.min(SIZE - 1, q.y)));
   const c = calendar(w.tick);
   let seenTiles = 0;
@@ -147,6 +157,11 @@ export function observe(sim: Sim, p: number, since = 0, results: string[] = []):
     tick: w.tick,
     seconds: Math.floor(w.tick / TPS),
     left: Math.max(0, Math.round(w.setup.timeLimit - w.tick / TPS)),
+    ring: {
+      now, stage, stages: w.blight.length, news: unknown ? Math.round((unknown.told - w.tick) / TPS) : -1, goal: { x: goal.x, y: goal.y, r: goal.r },
+      next: next && { x: next.x, y: next.y, r: next.r, starts: Math.round((next.from - w.tick) / TPS), ends: Math.round((next.to - w.tick) / TPS), last: next === w.blight[w.blight.length - 1] },
+      loss: bite(Math.max(1, stage)), depth: (x, y) => depth(goal, x, y), living: (x, y) => depth(now, x, y),
+    },
     date: { day: c.day, month: c.name, year: c.year, light: daylight(w.tick), season: SEASONS[Math.floor(season(w.tick))], harvest: harvest(w.tick) },
     me: {
       id: p, name: me.name, res: { ...me.res }, pop: sim.pop(p), cap: sim.cap(p), techs: me.techs.slice(), renown: sim.renown(p), x: home.x, y: home.y, broken: me.broken,
@@ -205,12 +220,12 @@ export function observe(sim: Sim, p: number, since = 0, results: string[] = []):
           if (w.terrain[j] === T.water && !w.road[j]) { water++; if (bank < 0) bank = i; }
           i = j;
         }
-        return { t: Math.round(t / UNITS[type].speed), water, bank, gate: path[path.length - 17] ?? start };
+        return { t: Math.round(t / UNITS[type].speed), water, bank, arrives: Math.abs((i % SIZE) - b.x) + Math.abs(Math.floor(i / SIZE) - b.y) < 6, gate: path[path.length - 17] ?? start };
       };
-      const dryRun = time(dry), walk = dryRun.t, gate = point(dryRun.gate);
-      if (dry === "boat" || type === "ram") return { walk, swim: walk, water: 0, gate, bank: gate };
+      const dryRun = time(dry), walk = dryRun.t, gate = point(dryRun.gate), arrives = dryRun.arrives;
+      if (dry === "boat" || type === "ram") return { walk, swim: walk, water: 0, arrives, gate, bank: gate };
       const s = time(wet);
-      return { walk, swim: s.t, water: s.water, gate, bank: s.bank < 0 ? gate : point(s.bank) };
+      return { walk, swim: s.t, water: s.water, arrives, gate, bank: s.bank < 0 ? gate : point(s.bank) };
     },
   };
 }
@@ -226,6 +241,7 @@ export function render(o: Observation): string {
   const name = (id: number) => (id === me.id ? "you" : o.rivals.find((r) => r.id === id)?.name ?? "?");
   L.push(`TIME ${clock(o.seconds)} played, ${clock(o.left)} left. ${date.day} ${date.month}, year ${date.year}, ${date.season}, ${date.light > 0.8 ? "day" : date.light < 0.2 ? "night: sight is down to 70%, thieves are harder to see" : "half light"}.${date.harvest < 0.95 ? ` Farms and berries yield ${Math.round(date.harvest * 100)}% of the usual.` : ""}`);
   L.push(`You are ${me.name}. ${me.homeless ? `YOU HAVE NO HOME LEFT: raise a camp within ${Math.max(0, 180 - me.homeless)} seconds or you are out.` : `Home at ${me.x},${me.y}.`}${me.path ? ` You chose the path of ${me.path.name} ${mins(me.path.ago)} ago.` : " You have not named a path yet."}`);
+  L.push(blight(o));
   if (o.counsel.length) {
     const fresh = o.counsel.filter((c) => c.fresh), old = o.counsel.filter((c) => !c.fresh);
     if (fresh.length) L.push(`\nCOUNSEL FROM YOUR COMMANDER, waiting for your answer in "reply"\n${fresh.map((c) => `- ${c.text}`).join("\n")}`);
@@ -237,8 +253,11 @@ export function render(o: Observation): string {
   if (me.moods.length) L.push(`Lately: ${me.moods.map((m) => `${m.delta > 0 ? "+" : ""}${m.delta} ${m.stat}, ${m.why} (${mins(m.ago)} ago)`).join("; ")}`);
 
   L.push("\nRIVALS");
+  const gone = o.rivals.filter((r) => !r.alive), strangers = o.rivals.filter((r) => r.alive && r.met < 0 && !r.pact && !r.intel && !r.broken && r.hitYou < 0 && r.wronged < 0);
+  L.push(`${o.rivals.length - gone.length} of ${o.rivals.length} rivals still stand.${gone.length ? ` Out: ${gone.map((r) => r.name).join(", ")}.` : ""}`);
+  if (strangers.length) L.push(`Never seen (renown): ${strangers.map((r) => `${r.name} (${r.renown})`).join(", ")}`);
   for (const r of o.rivals) {
-    if (!r.alive) { L.push(`- ${r.name}: out of the match`); continue; }
+    if (!r.alive || strangers.includes(r)) continue;
     const bits = [`renown ${r.renown}`];
     if (r.pact) bits.push(`${r.pact} with you for ${mins(r.pactLeft)} more`);
     bits.push(r.met < 0 ? "never seen" : r.looks ? `looks ${r.looks}` : `last seen ${mins(r.met)} ago`);
@@ -317,16 +336,16 @@ export function render(o: Observation): string {
     if (ps.length) L.push(`${label}: ${ps.slice(0, 9).map((q) => `${q.name} ${q.x},${q.y}`).join("; ")}`);
   }
 
-  L.push(`\nMAP, one mark per ${STEP}x${STEP} tiles, ${o.explored}% explored: ? unexplored, . grass, " tall grass, F forest, h hill, ^ mountain, ~ water, = ford, K your buildings, X rival buildings`);
+  L.push(`\nMAP, one mark per ${STEP}x${STEP} tiles, ${o.explored}% explored: ? unexplored, . grass, " tall grass, F forest, h hill, ^ mountain, ~ water, = ford, K your buildings, X rival buildings, x dead land. Rows that are not shown are unexplored`);
   L.push(`       ${Array.from({ length: Math.ceil(SIZE / STEP / 5) }, (_, i) => String(i * 5 * STEP).padEnd(5)).join("")}`);
   const mark = new Map<number, string>();
   for (const b of o.known) mark.set(Math.floor(b.y / STEP) * 100 + Math.floor(b.x / STEP), "X");
   for (const b of o.buildings) mark.set(Math.floor(b.y / STEP) * 100 + Math.floor(b.x / STEP), "K");
   for (let y = 0; y < SIZE; y += STEP) {
-    let row = "";
+    let row = "", known = false;
     for (let x = 0; x < SIZE; x += STEP) {
       const m = mark.get((y / STEP) * 100 + x / STEP);
-      if (m) { row += m; continue; }
+      if (m) { row += m; known = true; continue; }
       const tally = new Map<number, number>();
       let ford = false;
       for (let dy = 0; dy < STEP; dy++) {
@@ -338,10 +357,28 @@ export function render(o: Observation): string {
           tally.set(t, (tally.get(t) ?? 0) + (t === T.grass ? 0.8 : t === T.water || t === T.mountain ? 2 : 1));
         }
       }
-      row += !tally.size ? "?" : ford ? "=" : GLYPH[[...tally].sort((a, b) => b[1] - a[1])[0][0]];
+      if (tally.size) known = true;
+      row += tally.size && o.ring.stage && o.ring.living(x + STEP / 2, y + STEP / 2) < 0 ? "x" : !tally.size ? "?" : ford ? "=" : GLYPH[[...tally].sort((a, b) => b[1] - a[1])[0][0]];
     }
-    L.push(`y=${String(y).padStart(3)}  ${row}`);
+    if (known) L.push(`y=${String(y).padStart(3)}  ${row}`);
   }
+  return L.join("\n");
+}
+
+/** What the report says about the blight, first thing after the date. */
+function blight(o: Observation): string {
+  const { ring, me } = o, n = ring.next, L = ["", "THE BLIGHT"];
+  const inside = (x: number, y: number) => { const d = Math.round(ring.depth(x, y)); return d >= 0 ? `${d} tiles inside it` : `${-d} TILES OUTSIDE IT`; };
+  L.push(ring.stage ? `Living land is now the circle of ${Math.round(ring.now.r)} tiles around ${Math.round(ring.now.x)},${Math.round(ring.now.y)}. Everything outside it loses health every 5 seconds: people ${(ring.loss.units * 100).toFixed(1)}%, buildings ${(ring.loss.walls * 100).toFixed(1)}% of full health.` : "The whole land is still alive.");
+  if (n) {
+    const people = o.units.filter((u) => ring.depth(u.x, u.y) < 0).length, walls = o.buildings.filter((b) => ring.depth(b.x, b.y) < 0).length;
+    L.push(`${n.last ? "LAST" : "NEXT"} RING: ${n.r} tiles around ${n.x},${n.y}. ${n.starts > 0 ? `The edge starts to move in ${mins(n.starts)} and arrives in ${mins(n.ends)}` : `The edge is moving and arrives in ${mins(n.ends)}`}. Your home is ${inside(me.x, me.y)}.${people || walls ? ` ${people} of your people and ${walls} of your buildings are outside.` : ""}`);
+    if (ring.depth(me.x, me.y) < 4) {
+      const d = Math.sqrt((me.x - n.x) ** 2 + (me.y - n.y) ** 2) || 1, k = Math.max(0, n.r - Math.min(12, n.r * 0.4)) / d;
+      L.push(`Move before it comes: raise a camp or village well inside, for example toward ${Math.round(n.x + (me.x - n.x) * k)},${Math.round(n.y + (me.y - n.y) * k)}, then send your people there. Your stores move with you.`);
+    }
+    if (n.last) L.push("When the last ring starts to close all pacts end. Only one empire can be left.");
+  } else if (ring.news >= 0) L.push(`The next ring will be announced in ${mins(ring.news)}.`);
   return L.join("\n");
 }
 
@@ -353,7 +390,8 @@ export const likelyLoss = (type: UnitType, techs: readonly Tech[], water: number
 function marches(o: Observation, name: (id: number) => string): string[] {
   const men = o.units.filter((u) => isSoldier(u.type)), mid = (k: "x" | "y") => Math.round(men.reduce((n, u) => n + u[k], 0) / men.length);
   const from = men.length ? men.slice().sort((a, b) => Math.abs(a.x - mid("x")) + Math.abs(a.y - mid("y")) - Math.abs(b.x - mid("x")) - Math.abs(b.y - mid("y")))[0] : o.me;
-  return o.rivals.filter((r) => r.alive).flatMap((r) => {
+  const far = (r: Observation["rivals"][number]) => Math.min(999, ...o.known.filter((q) => q.owner === r.id).map((q) => Math.abs(q.x - from.x) + Math.abs(q.y - from.y)));
+  return o.rivals.filter((r) => r.alive && far(r) < 999).sort((a, b) => far(a) - far(b)).slice(0, 4).flatMap((r) => {
     const k = o.known.filter((q) => q.owner === r.id).sort((a, b) => Math.abs(a.x - from.x) + Math.abs(a.y - from.y) - Math.abs(b.x - from.x) - Math.abs(b.y - from.y))[0];
     if (!k) return [];
     const t = o.route(from, k, "spearman");

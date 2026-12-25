@@ -1,9 +1,10 @@
+import { bite, blightStage, drawBlight, ringAt, ringPlace, safeRing, within } from "./blight.ts";
 import { generateMap, placeName } from "./map.ts";
 import { exchange, lapse, makeOffer, answerOffer, breakPact, sayTo, sendTribute, setPath, takeCounsel, giveReply } from "./diplomacy.ts";
 import { findPath, groundChanged, isLand, spread, tileCost, type Domain } from "./path.ts";
 import {
   BUILDINGS, CAMP_SLOW, CARRY, CHAIN_COST, CHARGE_MULT, CHARGE_RUN, DAY_TICKS, GALLEY_CAPACITY, GATHER, HUBS, LOOT, MAX_CHAINS_PER_ORDER, MAX_PLANS,
-  MAX_POP, RES, SIZE, START_RES, START_VILLAGERS, STORES, TECHS, TPS, UNITS, VITALS, daylight, drownChance, fightRate, glanceChance, harvest,
+  MAX_POP, MAX_SEATS, RES, SIZE, START_RES, START_VILLAGERS, STORES, SUNRISE, SUNSET, TECHS, TPS, UNITS, VITALS, daylight, drownChance, fightRate, glanceChance, harvest,
   isBoat, isMilitary, isSoldier, sightAt, stock, ticks, workRate, worth,
 } from "./rules.ts";
 import { homeward, runErrand, startErrand } from "./stealth.ts";
@@ -15,7 +16,7 @@ import {
 import { mood, tend } from "./vitals.ts";
 
 const RES_NODE: Record<Res, number> = { food: N.berries, wood: N.wood, stone: N.stone, iron: N.iron, gold: N.gold };
-/** Each player's sight is refreshed every fourth tick, one player per tick. */
+/** Everybody's sight is refreshed every fourth tick, a quarter of the players each tick. */
 const VISION_EVERY = 4;
 const HIDE_AFTER = 4;
 const LOUD_FOR = ticks(6);
@@ -57,14 +58,27 @@ function circle(r: number) {
 export const domainOf = (t: UnitType): "foot" | "horse" | "boat" =>
   UNITS[t].kind === "boat" ? "boat" : UNITS[t].kind === "cavalry" ? "horse" : "foot";
 
+/** In a crowd it is chance who gets a corner and who the middle; a small match takes the first places. */
+function seatStarts(starts: World["starts"], setup: MatchSetup) {
+  if (setup.seats.length < 5) return starts.slice(0, setup.seats.length);
+  const out = starts.slice();
+  let h = (setup.seed * 48271 + 11) % 2147483647 || 1;
+  for (let i = out.length - 1; i > 0; i--) {
+    h = (h * 48271) % 2147483647;
+    const j = h % (i + 1);
+    [out[i], out[j]] = [out[j], out[i]];
+  }
+  return out.slice(0, setup.seats.length);
+}
+
 export function createWorld(setup: MatchSetup): World {
   const map = generateMap(setup.seed, setup.map);
   const w: World = {
     tick: 0, rng: (setup.seed ^ 0x9e3779b9) >>> 0, nextId: 1, setup,
-    starts: map.starts.slice(0, setup.seats.length),
+    starts: seatStarts(map.starts, setup),
     terrain: map.terrain, node: map.node, amount: map.amount,
     road: new Uint8Array(SIZE * SIZE), block: new Uint8Array(SIZE * SIZE),
-    places: map.places, battleNames: {}, players: [], units: [], buildings: [], traps: [], battles: [], groups: {},
+    places: map.places, blight: drawBlight(setup, map.terrain), battleNames: {}, players: [], units: [], buildings: [], traps: [], battles: [], groups: {},
     pacts: [], offers: [], breaches: [], crossings: [],
     vis: [], fx: [], events: [], over: null,
   };
@@ -72,7 +86,7 @@ export function createWorld(setup: MatchSetup): World {
   setup.seats.forEach((seat, id) => {
     const never = () => new Array<number>(setup.seats.length).fill(-9999);
     w.players.push({
-      id, name: seat.name, alive: true, res: { ...START_RES }, techs: [], plans: [], known: [],
+      id, name: seat.name, alive: true, place: 0, guest: "", res: { ...START_RES }, techs: [], plans: [], known: [],
       spotted: never(), spotEvent: never().fill(0), techEvent: {}, raidedAt: -9999, savedAt: -9999,
       gathered: stock(), kills: 0, losses: 0, razed: 0, plunder: 0, mustered: 0, hurt: -9999, hurtBy: never(), wronged: never(), broken: 0,
       path: null, intent: "", intel: [], counsel: [], hungry: 0, hungerEvent: 0, homeless: 0, ruin: { by: -1, event: 0 }, met: never(),
@@ -121,7 +135,7 @@ export class Sim {
   /** Tiles by the resource they held at the start, in map order. Spent ones are skipped. */
   private veins: number[][] = [];
   /** 1 where two players have agreed not to fight, 2 where they are allies. */
-  private treaty = new Uint8Array(16);
+  private treaty = new Uint8Array(MAX_SEATS * MAX_SEATS);
 
   constructor(w: World) {
     this.w = w;
@@ -156,10 +170,10 @@ export class Sim {
   /** Rebuild the table of who may not touch whom. Call after any change to the pacts. */
   treaties() {
     this.treaty.fill(0);
-    for (const t of this.w.pacts) this.treaty[t.a * 4 + t.b] = this.treaty[t.b * 4 + t.a] = t.kind === "alliance" ? 2 : 1;
+    for (const t of this.w.pacts) this.treaty[t.a * MAX_SEATS + t.b] = this.treaty[t.b * MAX_SEATS + t.a] = t.kind === "alliance" ? 2 : 1;
   }
-  atPeace(a: number, b: number) { return a === b || this.treaty[a * 4 + b] > 0; }
-  allied(a: number, b: number) { return a === b || this.treaty[a * 4 + b] === 2; }
+  atPeace(a: number, b: number) { return a === b || this.treaty[a * MAX_SEATS + b] > 0; }
+  allied(a: number, b: number) { return a === b || this.treaty[a * MAX_SEATS + b] === 2; }
   pact(a: number, b: number) { return this.w.pacts.find((t) => (t.a === a && t.b === b) || (t.a === b && t.b === a)); }
 
   /** May player `p` strike this unit? A pact protects everyone but a thief at work on you. */
@@ -307,6 +321,7 @@ export class Sim {
   apply(rec: Pick<DecisionRecord, "id" | "player" | "commands"> & Partial<Pick<DecisionRecord, "by" | "intent" | "seen" | "error">>): string[] {
     const p = this.w.players[rec.player];
     if (!p?.alive || this.w.over) return [];
+    if (rec.by === "steward" && rec.intent) p.intent = rec.intent;
     if (!rec.by && !rec.error) {
       if (rec.intent) p.intent = rec.intent;
       // Advice counts as heard once an answer comes from a report that carried it.
@@ -334,6 +349,14 @@ export class Sim {
     }
     if (c.do === "counsel") return takeCounsel(this, p, c.text, dec);
     if (c.do === "reply") return giveReply(this, p, c.text, dec);
+    if (c.do === "enter") {
+      const was = p.name;
+      p.name = c.name;
+      p.guest = c.ai || "an AI";
+      const { x, y } = this.w.starts[p.id];
+      this.emit("entered", p.id, x, y, 3, { was, ai: c.ai }, { decs: [dec] });
+      return "";
+    }
     if (c.do === "cancel_plan") {
       p.plans = p.plans.filter((q) => q.name !== c.name);
       return `plan "${c.name}" cancelled`;
@@ -457,7 +480,7 @@ export class Sim {
         if (!d) return `build failed: no building called ${c.building}`;
         if (!this.can(p, d.cost)) return `build ${c.building} failed: need ${this.lacks(p, d.cost)}`;
         const spot = this.site(p.id, c.building, clampTile(c.x), clampTile(c.y));
-        if (!spot) return `build ${c.building} failed: no room near ${clampTile(c.x)},${clampTile(c.y)}${c.building === "dock" ? " that touches water" : ""} on explored ground`;
+        if (!spot) return `build ${c.building} failed: no room near ${clampTile(c.x)},${clampTile(c.y)}${c.building === "dock" ? " that touches water" : ""} on explored, living ground`;
         const crew = c.units?.length
           ? this.select(p.id, c.units, spot[0], spot[1], (u) => u.type === "villager")
           : this.select(p.id, ["villager:2"], spot[0], spot[1], (u) => u.order.k !== "build" && u.order.k !== "pave" && u.order.k !== "lay");
@@ -573,18 +596,20 @@ export class Sim {
   }
 
   /** The main home: a keep before a village before a camp. */
+  /** The chief home of an empire: finished before unfinished, with a future before doomed, great before small. */
   hub(p: number): Building | undefined {
+    const ring = safeRing(this.w);
     let best: Building | undefined, rank = -1;
     for (const b of this.w.buildings) {
       if (b.owner !== p || !HUBS.includes(b.type)) continue;
-      const v = HUBS.indexOf(b.type) + (b.done >= b.need ? 3 : 0);
+      const v = HUBS.indexOf(b.type) + (within(ring, b.x + b.w / 2, b.y + b.h / 2, 2) ? 3 : 0) + (b.done >= b.need ? 6 : 0);
       if (v > rank) { rank = v; best = b; }
     }
     return best;
   }
 
   haven(p: number) {
-    const b = this.w.buildings.find((q) => q.owner === p && q.done >= q.need && q.type === "hospital") ?? this.hub(p);
+    const ring = safeRing(this.w), b = this.w.buildings.find((q) => q.owner === p && q.done >= q.need && q.type === "hospital" && within(ring, q.x, q.y, 1)) ?? this.hub(p);
     return b ? { x: b.x + Math.floor(b.w / 2), y: Math.min(SIZE - 1, b.y + b.h + 1) } : { x: this.w.starts[p].x, y: this.w.starts[p].y };
   }
 
@@ -666,7 +691,7 @@ export class Sim {
 
   fits(p: number, type: BuildingType, x: number, y: number): boolean {
     const w = this.w, d = BUILDINGS[type];
-    if (x < 1 || y < 1 || x + d.w >= SIZE || y + d.h >= SIZE) return false;
+    if (x < 1 || y < 1 || x + d.w >= SIZE || y + d.h >= SIZE || !within(ringAt(w.blight, w.tick), x + d.w / 2, y + d.h / 2, 1)) return false;
     for (let j = y; j < y + d.h; j++) {
       for (let i = x; i < x + d.w; i++) {
         const k = j * SIZE + i, t = w.terrain[k];
@@ -1050,9 +1075,50 @@ export class Sim {
     mood(this, to, "happiness", 2, "looted", () => `the army brought home ${from.name}'s goods`, id);
   }
 
+  /** Tell the land when the next ring is known and when it begins to close. */
+  private heralds() {
+    const w = this.w;
+    w.blight.forEach((s, k) => {
+      if (w.tick !== s.told && w.tick !== s.from) return;
+      const moves = w.tick === s.from, last = k === w.blight.length - 1;
+      this.emit("blight", -1, s.x, s.y, moves ? 3 : 2, { stage: k + 1, last, moves, x: s.x, y: s.y, r: s.r, place: ringPlace(w.places, s), wait: Math.round((s.from - w.tick) / TPS), lasts: Math.round((s.to - s.from) / TPS) });
+      // Only one can be left: when the last ring closes, every promise ends.
+      if (last && moves) { w.pacts = []; w.offers = w.offers.filter((o) => o.kind === "trade"); this.treaties(); }
+    });
+  }
+
+  /** Every five seconds: whatever stands on dead land suffers for it. */
+  private wither() {
+    const w = this.w, stage = blightStage(w.blight, w.tick);
+    if (!stage) return;
+    const ring = ringAt(w.blight, w.tick), loss = bite(stage), dead: number[] = [];
+    for (const u of w.units) {
+      if (u.hp <= 0 || u.aboard || within(ring, u.x, u.y)) continue;
+      u.hp -= UNITS[u.type].hp * loss.units;
+      if (u.hp > 0) continue;
+      u.hp = 0;
+      this.fxAt("fall", u.x, u.y, u.x, u.y, u.owner);
+      if (u.loot) u.loot = null;
+      this.lose(u, -1, null, null);
+      dead[u.owner] = (dead[u.owner] ?? 0) + 1;
+    }
+    dead.forEach((n, p) => mood(this, w.players[p], "happiness", -Math.min(6, n * 0.7), "blight", (k) => `${k} lost to the blight`, 0, n));
+    for (const b of w.buildings) {
+      if (b.hp <= 0 || within(ring, b.x + b.w / 2, b.y + b.h / 2)) continue;
+      b.hp -= BUILDINGS[b.type].hp * loss.walls;
+      if (b.hp > 0) continue;
+      b.hp = 0;
+      if (b.type !== "farm") this.footprint(b, 0);
+      const home = HUBS.includes(b.type) && b.done >= b.need;
+      const event = this.emit("withered", b.owner, b.x + b.w / 2, b.y + b.h / 2, home ? 2 : 1, { building: b.type, place: this.place(b.x, b.y) }, { decs: [b.dec] });
+      if (HUBS.includes(b.type)) w.players[b.owner].ruin = { by: -1, event };
+    }
+  }
+
   /** Out of the match: no home left and nobody to raise another. */
   eliminate(p: number) {
     const w = this.w, lost = w.players[p];
+    lost.place = w.players.filter((q) => q.alive).length;
     lost.alive = false;
     lost.plans = [];
     for (const u of w.units) if (u.owner === p) u.hp = 0;
@@ -1065,8 +1131,8 @@ export class Sim {
     w.offers = w.offers.filter((o) => o.from !== p && o.to !== p);
     this.treaties();
     const { x, y } = w.starts[p], by = lost.ruin.by;
-    const event = this.emit("fallen", by, x, y, 3, {}, { other: p, causes: [lost.ruin.event, lost.hungerEvent] });
-    for (const q of w.players) if (q.alive) mood(this, q, "happiness", q.id === by ? 6 : -3, "fallen", () => (q.id === by ? `${lost.name} is beaten` : `a neighbour, ${lost.name}, is gone`), event);
+    const event = this.emit("fallen", by, x, y, 3, { place: lost.place, of: w.players.length }, { other: p, causes: [lost.ruin.event, lost.hungerEvent] });
+    for (const q of w.players) if (q.alive && (q.id === by || w.tick - q.met[p] < ticks(900))) mood(this, q, "happiness", q.id === by ? 6 : -2, "fallen", () => (q.id === by ? `${lost.name} is beaten` : `a neighbour, ${lost.name}, is gone`), event);
     const left = w.players.filter((q) => q.alive);
     if (left.length === 1) this.finish(left[0].id, "conquest", event);
   }
@@ -1076,6 +1142,8 @@ export class Sim {
     if (w.over) return;
     const { x, y } = w.starts[winner];
     this.emit("victory", winner, x, y, 3, { reason, renown: w.players.map((p) => this.renown(p.id)) }, { causes: [cause] });
+    // Whoever still stands when time runs out is placed by renown.
+    w.players.filter((p) => p.alive).sort((a, b) => Number(b.id === winner) - Number(a.id === winner) || this.renown(b.id) - this.renown(a.id) || a.id - b.id).forEach((p, i) => { p.place = i + 1; });
     w.over = { winner, reason, tick: w.tick };
   }
 
@@ -1148,12 +1216,15 @@ export class Sim {
         if (o === winner) mood(this, w.players[o], "happiness", 6, "won", () => `victory in ${what}`, end);
         else if (dead) mood(this, w.players[o], "happiness", -Math.min(9, 2 + dead * 0.4), "lost", () => `${dead} lost in ${what}`, end);
       }
-      // The players who stayed out of it: what did they do with the time?
+      // Whoever used the time best while others fought deserves a word.
+      let idlers = w.players.length > 4 ? 1 : 4;
       for (const p of w.players) {
+        if (!idlers) break;
         if (!p.alive || b.sides.includes(p.id)) continue;
         const did = w.events.slice(b.started - 1).filter((e) => e.owner === p.id && e.tick >= b.start &&
           (e.type === "built" || e.type === "founded" || e.type === "research" || e.type === "launched" || e.type === "landed" || e.type === "muster"));
-        if (did.length >= 2) {
+        if (did.length >= (w.players.length > 4 ? 3 : 2)) {
+          idlers--;
           const last = did[did.length - 1];
           this.emit("meanwhile", p.id, last.x, last.y, 2, {
             place: b.place, did: did.slice(-4).map((e) => ({ type: e.type, ...e.data })),
@@ -1189,13 +1260,14 @@ export class Sim {
     this.springTraps();
     if (w.units.some((u) => u.hp <= 0)) w.units = w.units.filter((u) => u.hp > 0);
     if (w.buildings.some((b) => b.hp <= 0)) w.buildings = w.buildings.filter((b) => b.hp > 0);
-    const p = w.tick % VISION_EVERY;
-    if (p < w.players.length && w.players[p].alive) { this.index(); this.look(p); }
+    this.index();
+    for (let p = w.tick % VISION_EVERY; p < w.players.length; p += VISION_EVERY) if (w.players[p].alive) this.look(p);
     this.settle();
     if (w.tick % 5 === 0) { this.landfall(); lapse(this); }
-    if (w.tick % ticks(5) === 0) tend(this);
+    this.heralds();
+    if (w.tick % ticks(5) === 0) { this.wither(); tend(this); }
     const hour = w.tick % DAY_TICKS;
-    if (hour === 0 || hour === DAY_TICKS / 2) this.emit(hour ? "dusk" : "dawn", -1, SIZE / 2, SIZE / 2, 1, {});
+    if (hour === SUNRISE || hour === SUNSET) this.emit(hour === SUNSET ? "dusk" : "dawn", -1, SIZE / 2, SIZE / 2, 1, {});
     if (!w.over && w.tick >= ticks(w.setup.timeLimit)) {
       const best = w.players.filter((p) => p.alive).sort((a, b) => this.renown(b.id) - this.renown(a.id) || a.id - b.id)[0];
       this.finish(best.id, "renown", 0);
@@ -1589,9 +1661,9 @@ export class Sim {
       }
     }
     let best = -1, bd = 1e9;
-    const limit = code === N.wood ? 1 : 3, vis = w.vis[u.owner];
+    const limit = code === N.wood ? 1 : 3, vis = w.vis[u.owner], ring = ringAt(w.blight, w.tick);
     for (const i of this.vein(code)) {
-      if (w.node[i] !== code || vis[i] === 0) continue;
+      if (w.node[i] !== code || vis[i] === 0 || !within(ring, tx(i), ty(i))) continue;
       const near = dist(tx(i), ty(i), hx, hy);
       if (near >= bd || (busy.get(i) ?? 0) >= limit) continue;
       const d = near + (home ? rectDist(home, tx(i), ty(i)) * 0.7 : 0);

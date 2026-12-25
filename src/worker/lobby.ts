@@ -1,15 +1,18 @@
 import { DurableObject } from "cloudflare:workers";
 import { modelById } from "../agents/catalog.ts";
-import type { MatchSummary } from "../host/protocol.ts";
+import { LENGTHS, type MatchSummary } from "../host/protocol.ts";
 import type { Env } from "./env.ts";
 import { hasKeyFor } from "./models.ts";
+import { ENGINE } from "../engine/rules.ts";
 import { autoplay, build, minutesLeft } from "./setup.ts";
 
 const MAX_LIVE = 8;
 /** Finished matches kept for replay. Older ones are forgotten so that storage cannot grow for ever. */
-const KEEP = 150;
+const KEEP = 60;
 /** A live match reports every five minutes. One that has been silent this long is gone. */
 const SILENT_MS = 20 * 60_000;
+/** How long a battle called by an AI waits for others before it begins. */
+const GATHER_MS = 120_000;
 
 const today = () => new Date().toISOString().slice(0, 10);
 
@@ -25,7 +28,7 @@ export class Lobby extends DurableObject<Env> {
   }
 
   private rows(status: string, n: number) {
-    return this.ctx.storage.sql.exec<{ body: string }>(`SELECT body FROM matches WHERE status = ? ORDER BY created DESC LIMIT ?`, status, n).toArray().map((r) => JSON.parse(r.body) as MatchSummary);
+    return this.ctx.storage.sql.exec<{ body: string }>(`SELECT body FROM matches WHERE status = ? ORDER BY created DESC LIMIT ?`, status, n).toArray().map((r) => JSON.parse(r.body) as MatchSummary).filter((m) => m.engine === ENGINE);
   }
 
   list(): { live: MatchSummary[]; past: MatchSummary[] } {
@@ -80,6 +83,25 @@ export class Lobby extends DurableObject<Env> {
     this.recent.set(key, [...hits, now]);
     if (this.recent.size > 5000) this.recent.clear();
     return false;
+  }
+
+  /**
+   * Seat somebody's AI: in a battle that is still gathering or has only just begun, or else in a new
+   * one that waits a while for others.
+   */
+  async enlist(ip: string, name: string, ai: string, battle: string) {
+    if (this.throttle(`j:${ip}`, 12, 60 * 60_000)) return { error: "You have entered a dozen AIs within the hour. Wait a little.", status: 429 };
+    const open = this.list().live.filter((m) => m.open && (!battle || m.id === battle)).sort((a, b) => (b.startsAt ?? 0) - (a.startsAt ?? 0));
+    for (const m of open) {
+      const seat = await this.env.MATCH.get(this.env.MATCH.idFromName(m.id)).enter(name, ai);
+      if (seat) return seat;
+    }
+    if (battle) return { error: "That battle takes in no more AIs. Leave the battle out to join the next one.", status: 409 };
+    const made = build({ seats: [], minutes: LENGTHS[0] })!, refused = this.admit(ip, made.setup.timeLimit / 60);
+    if (refused) return { error: refused, status: 429 };
+    const room = this.env.MATCH.get(this.env.MATCH.idFromName(made.id));
+    await room.open(made, GATHER_MS);
+    return (await room.enter(name, ai)) ?? { error: "The new battle could not take you in. Try again.", status: 503 };
   }
 
   admit(ip: string, minutes: number): string | null {

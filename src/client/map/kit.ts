@@ -60,7 +60,7 @@ export class Shape {
   }
 }
 
-const ASHLAR = "#a89d8b", RUBBLE = "#8b8072", COURSE = "#756b5f", OAK = "#5f4833", BEAM = "#54443a", STRAW = "#87734f", CLAY = "#6f483b", SLATE = "#4b5058", LIME = "#bcae95", OCHRE = "#b9a27d", IRON = "#777d83", SOOT = "#2a2624", WHITE = "#ffffff", LINEN = "#c9bea6", PANE = "#1d2429", TURF = "#4c5a2c";
+const ASHLAR = "#a89d8b", RUBBLE = "#8b8072", COURSE = "#756b5f", OAK = "#5f4833", BEAM = "#54443a", STRAW = "#a88f5a", CLAY = "#97543b", SLATE = "#61708a", LIME = "#bcae95", OCHRE = "#b9a27d", IRON = "#777d83", SOOT = "#2a2624", WHITE = "#ffffff", LINEN = "#c9bea6", PANE = "#1d2429", TURF = "#4c5a2c";
 /** Kept under the old names for beasts, boats and tools. */
 const DARK = BEAM;
 const TEAM: Pick<Part, "m" | "c"> = { m: M.team, c: WHITE };
@@ -73,7 +73,7 @@ const wood = (c = BEAM): Pick<Part, "m" | "c"> => ({ m: M.wood, c }), stone = (c
  */
 type Roof = "thatch" | "tile" | "slate" | "shingle";
 type Wall = "stone" | "timber" | "plaster" | "plank";
-const SKY: Record<Roof, Pick<Part, "m" | "c">> = { thatch: { m: M.thatch, c: STRAW }, tile: { m: M.tile, c: CLAY }, slate: { m: M.tile, c: SLATE }, shingle: { m: M.tile, c: "#64523f" } };
+const SKY: Record<Roof, Pick<Part, "m" | "c">> = { thatch: { m: M.thatch, c: STRAW }, tile: { m: M.tile, c: CLAY }, slate: { m: M.tile, c: SLATE }, shingle: { m: M.tile, c: "#806549" } };
 const SKIN: Record<Wall, Pick<Part, "m" | "c">> = { stone: stone(RUBBLE), timber: { m: M.plaster, c: LIME }, plaster: { m: M.plaster, c: OCHRE }, plank: wood("#6e553c") };
 const STOREY = 0.4;
 
