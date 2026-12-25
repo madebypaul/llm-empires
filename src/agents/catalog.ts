@@ -6,9 +6,11 @@ export interface ModelEntry {
   id: string;
   label: string;
   maker: string;
-  via: "anthropic" | "openrouter";
+  via: "anthropic" | "openrouter" | "page";
   inPrice: number;
   outPrice: number;
+  /** Shortest time between two decisions, when it differs from MIN_GAP_MS. */
+  gapMs?: number;
 }
 
 export const MODELS: ModelEntry[] = [
@@ -27,7 +29,14 @@ export const MODELS: ModelEntry[] = [
   { id: "z-ai/glm-5.4", label: "GLM 5.4", maker: "Z.ai", via: "openrouter", inPrice: 1.4, outPrice: 4.4 },
 ];
 
-export const modelById = (id: string) => MODELS.find((m) => m.id === id);
+/**
+ * Claude, called by the page itself through the viewer's own account, where the page is hosted
+ * somewhere that offers it. The host picks the exact model, so the seat claims no version. It
+ * thinks less often than a server seat to go easy on the viewer's usage.
+ */
+export const PAGE_CLAUDE: ModelEntry = { id: "claude", label: "Claude", maker: "Anthropic", via: "page", inPrice: 0, outPrice: 0, gapMs: 12_000 };
+
+export const modelById = (id: string) => [...MODELS, PAGE_CLAUDE].find((m) => m.id === id);
 
 export type Effort = "low" | "medium" | "high";
 
@@ -36,5 +45,7 @@ export const MAX_DECISIONS = 110;
 export const MIN_GAP_MS = 4000;
 export const DECISION_TIMEOUT_MS = 90_000;
 
-/** A reason a seat could not answer, in words fit for spectators. */
-export class SeatError extends Error {}
+/** A reason a seat could not answer, in words fit for spectators. `final` means asking again is no use. */
+export class SeatError extends Error {
+  constructor(message: string, readonly final = false) { super(message); }
+}

@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState, type MouseEvent } from "react";
-import { go, keep, localMatch, usePath } from "./arena.ts";
+import { go, href, keep, localMatch, usePath } from "./arena.ts";
 import { SocketFeed } from "./feeds.ts";
 import { MatchPage } from "./match/MatchPage.tsx";
 import { Arena } from "./pages/Arena.tsx";
@@ -17,8 +17,8 @@ export function App() {
   return (
     <div className="app">
       <header className="top">
-        <a className="wordmark" href="/" onClick={nav("/")}><i>LLM</i>Empires</a>
-        <nav aria-label="Main">{LINKS.map(([to, label]) => <a key={to} href={to} aria-current={path === to ? "page" : undefined} onClick={nav(to)}>{label}</a>)}</nav>
+        <a className="wordmark" href={href("/")} onClick={nav("/")}><i>LLM</i>Empires</a>
+        <nav aria-label="Main">{LINKS.map(([to, label]) => <a key={to} href={href(to)} aria-current={path === to ? "page" : undefined} onClick={nav(to)}>{label}</a>)}</nav>
       </header>
       {id ? <Remote key={id} id={id} /> : path === "/local" ? <Local /> : path === "/new" ? <NewMatch /> : path === "/rules" ? <Rulebook /> : path === "/standings" ? <Standings /> : <Arena />}
     </div>

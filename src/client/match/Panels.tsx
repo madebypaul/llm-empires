@@ -88,7 +88,14 @@ export function Chronicle({ store, names, open, current }: { store: MatchStore; 
 }
 
 function orders(d: DecisionRecord): string[] {
-  const units = (u?: string[]) => (u?.length ? u.join(", ") : "someone");
+  // Selectors read "idle:villager:3", "villager:3", "army" or a squad's name.
+  const one = (sel: string) => {
+    const bits = String(sel).split(":"), idle = bits[0] === "idle" && bits.length > 1;
+    if (idle) bits.shift();
+    const t = UNITS[bits[0] as keyof typeof UNITS], n = Number(bits[1]);
+    return `${n ? `${n} ` : idle ? "the " : ""}${idle ? "idle " : ""}${bits[0] === "army" ? "the army" : t ? (n === 1 ? t.label : t.plural) : bits[0]}`.toLowerCase();
+  };
+  const units = (u?: string[]) => (u?.length ? u.map(one).join(", ") : "someone");
   return d.commands.map((c) => {
     switch (c.do) {
       case "gather": return `Send ${units(c.units)} to gather ${c.resource}`;
@@ -115,7 +122,7 @@ function orders(d: DecisionRecord): string[] {
 function Decision({ d, names, onSeek }: { d: DecisionRecord; names: string[]; onSeek: (t: number) => void }) {
   return (
     <div className="decision" style={tint(d.player)}>
-      <p className="who"><Shield p={d.player} size={16} /><Name p={d.player} names={names} /> decided at <button className="link" onClick={() => onSeek(d.tick)}>{at(d.tick)}</button>{d.latencyMs > 900 ? `, after thinking for ${Math.round(d.latencyMs / 1000)} seconds` : ""}</p>
+      <p className="who"><Shield p={d.player} size={16} /><Name p={d.player} names={names} /> <span>decided at <button className="link" onClick={() => onSeek(d.tick)}>{at(d.tick)}</button>{d.latencyMs > 900 ? `, after thinking for ${Math.round(d.latencyMs / 1000)} seconds` : ""}</span></p>
       {d.error ? <p>{d.error}</p> : d.intent || d.thoughts ? <blockquote>{stop(lower(d.intent))}{d.thoughts ? <span> {stop(lower(d.thoughts))}</span> : null}</blockquote> : <p className="plain">{orders(d).slice(0, 3).join(". ")}.</p>}
       {d.expect && <p className="expect"><b>Predicted:</b> {stop(lower(d.expect))}</p>}
     </div>

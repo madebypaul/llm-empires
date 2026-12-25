@@ -141,6 +141,7 @@ export class MatchHost {
       const text = render(observe(this.sim, p, l.tick, l.results));
       this.thinking.add(p);
       const draft: Draft = { seen, latencyMs: 0, intent: "", expect: "", thoughts: "", commands: [] };
+      let final = false;
       let rejected: string[] = [];
       try {
         const r = await driver({
@@ -159,6 +160,7 @@ export class MatchHost {
         if (this.stopper.signal.aborted) return;
         failures++;
         draft.error = e instanceof SeatError ? e.message : "The answer could not be read as orders";
+        final = e instanceof SeatError && e.final;
         rejected = [`your last answer was lost: ${draft.error}`];
       } finally {
         this.thinking.delete(p);
@@ -168,7 +170,8 @@ export class MatchHost {
       const rec = this.submit(p, draft);
       l.results = [...l.results, ...rejected];
       this.hooks.saw?.(rec.id, text);
-      const wait = Math.max(MIN_GAP_MS - draft.latencyMs, failures ? Math.min(45_000, 3000 * 2 ** failures) : 250);
+      if (final) return;
+      const wait = Math.max((entry!.gapMs ?? MIN_GAP_MS) - draft.latencyMs, failures ? Math.min(45_000, 3000 * 2 ** failures) : 250);
       await new Promise((r) => setTimeout(r, wait));
     }
   }

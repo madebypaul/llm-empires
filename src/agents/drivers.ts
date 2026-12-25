@@ -8,7 +8,7 @@ export type Driver = (req: Request) => Promise<Reply>;
 
 export interface Keys { ANTHROPIC_API_KEY?: string; OPENROUTER_API_KEY?: string; ANTHROPIC_BASE_URL?: string; OPENROUTER_BASE_URL?: string }
 
-export const hasKey = (m: ModelEntry, k: Keys) => !!(m.via === "anthropic" ? k.ANTHROPIC_API_KEY : k.OPENROUTER_API_KEY);
+export const hasKey = (m: ModelEntry, k: Keys) => m.via !== "page" && !!(m.via === "anthropic" ? k.ANTHROPIC_API_KEY : k.OPENROUTER_API_KEY);
 
 
 export function driverFor(m: ModelEntry, keys: Keys): Driver {

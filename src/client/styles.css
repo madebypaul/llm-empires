@@ -120,8 +120,8 @@ small { font-size: 14.5px; }
 .chain .is-e button time { margin-right: 8px; }
 .chain .is-e button:hover { text-decoration: underline; text-underline-offset: 3px; }
 .chain .last { font-weight: 700; }
-.decision .who { color: var(--muted); font-size: 15.5px; }
-.decision .who .shield { margin-right: 6px; }
+.decision .who { gap: 5px; color: var(--muted); font-size: 15.5px; }
+.decision .who .shield { flex: none; margin-top: 4px; }
 .decision blockquote { margin: 3px 0 4px; font-style: italic; line-height: 1.38; }
 .decision .expect { font-size: 16px; color: #cfdcd8; }
 .orders li { padding-left: 14px; position: relative; font-size: 16px; line-height: 1.4; }

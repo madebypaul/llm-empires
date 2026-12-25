@@ -1,10 +1,11 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { PERSONAS, type Persona } from "../../agents/bots.ts";
-import { MAX_DECISIONS, MODELS, type Effort } from "../../agents/catalog.ts";
+import { MAX_DECISIONS, MODELS, PAGE_CLAUDE, modelById, type Effort } from "../../agents/catalog.ts";
 import { createWorld } from "../../engine/sim.ts";
 import type { MapKind } from "../../engine/types.ts";
 import type { SeatConfig } from "../../host/protocol.ts";
 import { PREVIEW, create, go, keep, roster, startLocal, type Roster } from "../arena.ts";
+import { usePageClaude } from "../feeds.ts";
 import { TINCTURES } from "../map/palette.ts";
 import { Renderer } from "../map/renderer.ts";
 import { Shield } from "../ui.tsx";
@@ -33,9 +34,10 @@ export function NewMatch() {
   useEffect(() => { if (!PREVIEW) roster().then(setHouse, () => {}); }, []);
 
   const filled = slots.filter((s) => s.who), models = filled.filter((s) => s.who.startsWith("model:")), humans = filled.filter((s) => s.who === "human");
-  const online = models.length > 0 || humans.length > 1 || host;
-  const cost = models.reduce((s, m) => { const e = MODELS.find((x) => `model:${x.id}` === m.who)!; return s + estimate(minutes, e.inPrice, e.outPrice, m.effort); }, 0);
-  const ready = (id: string) => house?.models.find((m) => m.id === id)?.ready ?? false;
+  const page = usePageClaude(), here = models.length > 0 && models.every((m) => m.who === `model:${PAGE_CLAUDE.id}`);
+  const online = (models.length > 0 && !here) || humans.length > 1 || host;
+  const cost = models.reduce((s, m) => { const e = modelById(m.who.slice(6))!; return s + estimate(minutes, e.inPrice, e.outPrice, m.effort); }, 0);
+  const ready = (id: string) => (id === PAGE_CLAUDE.id ? page : house?.models.find((m) => m.id === id)?.ready ?? false);
   const set = (i: number, v: Partial<Slot>) => setSlots(slots.map((s, k) => (k === i ? { ...s, ...v } : s)));
 
   const start = async () => {
@@ -43,7 +45,7 @@ export function NewMatch() {
     const seats = filled.map((s): SeatConfig & { name?: string } => s.who === "human" ? { kind: "human", name: name.trim() || "Challenger" } : s.who.startsWith("bot:") ? { kind: "bot", persona: s.who.slice(4) as Persona } : { kind: "model", model: s.who.slice(6), effort: s.effort });
     if (!online) {
       const used: string[] = [];
-      const names = seats.map((s) => { const base = s.kind === "human" ? s.name! : s.kind === "bot" ? PERSONAS[s.persona].name : ""; let n = base; for (let k = 2; used.includes(n); k++) n = `${base} ${["", "", "II", "III", "IV"][k]}`; used.push(n); return { name: n }; });
+      const names = seats.map((s) => { const base = s.kind === "human" ? s.name! : s.kind === "bot" ? PERSONAS[s.persona].name : modelById(s.model)!.label; let n = base; for (let k = 2; used.includes(n); k++) n = `${base} ${["", "", "II", "III", "IV"][k]}`; used.push(n); return { name: n }; });
       startLocal({ id: "local", createdAt: Date.now(), seats: seats.map((s) => (s.kind === "human" ? { kind: "human" } : s)), setup: { seed, map, timeLimit: minutes * 60, seats: names } });
       go("/local");
       return;
@@ -69,17 +71,17 @@ export function NewMatch() {
               <select value={s.who} aria-label={`Seat ${i + 1}`} onChange={(e) => set(i, { who: e.target.value })}>
                 <option value="">Empty</option>
                 <option value="human">{humans.length > 1 && s.who === "human" && humans.indexOf(s) > 0 ? "A friend" : "You"}</option>
-                <optgroup label="AI models">{MODELS.map((m) => <option key={m.id} value={`model:${m.id}`} disabled={!ready(m.id)}>{m.label}{ready(m.id) ? "" : PREVIEW ? " (hosted arena only)" : " (no key)"}</option>)}</optgroup>
+                <optgroup label="AI models">{[...(page ? [PAGE_CLAUDE] : []), ...MODELS].map((m) => <option key={m.id} value={`model:${m.id}`} disabled={!ready(m.id)}>{m.label}{ready(m.id) ? "" : PREVIEW ? " (hosted arena only)" : " (no key)"}</option>)}</optgroup>
                 <optgroup label="Scripted house bots">{(Object.keys(PERSONAS) as Persona[]).map((b) => <option key={b} value={`bot:${b}`}>{PERSONAS[b].name}</option>)}</optgroup>
               </select>
-              {model && <select className="effort" value={s.effort} aria-label="How long it may think" onChange={(e) => set(i, { effort: e.target.value as Effort })}>{(Object.keys(EFFORT) as Effort[]).map((e) => <option key={e} value={e}>{EFFORT[e]}</option>)}</select>}
-              <small>{s.who.startsWith("bot:") ? PERSONAS[s.who.slice(4) as Persona].line.replace("Scripted. ", "") : model ? `${MODELS.find((m) => `model:${m.id}` === s.who)?.maker}. Longer thought means fewer decisions: the clock keeps running.` : s.who === "human" ? "Mouse and keyboard, or touch." : ""}</small>
+              {model && !here && <select className="effort" value={s.effort} aria-label="How long it may think" onChange={(e) => set(i, { effort: e.target.value as Effort })}>{(Object.keys(EFFORT) as Effort[]).map((e) => <option key={e} value={e}>{EFFORT[e]}</option>)}</select>}
+              <small>{s.who.startsWith("bot:") ? PERSONAS[s.who.slice(4) as Persona].line.replace("Scripted. ", "") : here && model ? `Plays through your own Claude account, up to ${Math.floor((minutes * 60_000) / PAGE_CLAUDE.gapMs!)} questions this match.` : model ? `${modelById(s.who.slice(6))?.maker}. Longer thought means fewer decisions: the clock keeps running.` : s.who === "human" ? "Mouse and keyboard, or touch." : ""}</small>
             </li>;
           })}</ol>
-          {PREVIEW ? <p className="fine">Model seats need the hosted arena and an API key. This preview runs house bots and you, all inside the page.</p>
+          {PREVIEW ? <p className="fine">{page ? "Seat Claude to watch a real model play. The match waits while this tab is hidden. Other makers' models need the hosted arena." : "Model seats need the hosted arena and an API key. This preview runs house bots and you, all inside the page."}</p>
             : house && !house.models.some((m) => m.ready) && <p className="fine">No model keys are set on this server yet, so models cannot be seated. The README explains how to add one.</p>}
           {humans.length > 0 && <label className="field-row"><span>Your name</span><input value={name} maxLength={20} placeholder="Challenger" onChange={(e) => setName(e.target.value)} /></label>}
-          {models.length > 0 && house?.locked && <label className="field-row"><span>Arena passcode</span><input type="password" autoComplete="off" value={passcode} onChange={(e) => setPasscode(e.target.value)} /></label>}
+          {models.length > 0 && !here && house?.locked && <label className="field-row"><span>Arena passcode</span><input type="password" autoComplete="off" value={passcode} onChange={(e) => setPasscode(e.target.value)} /></label>}
           {!PREVIEW && !models.length && humans.length < 2 && <label className="check"><input type="checkbox" checked={host} onChange={(e) => setHost(e.target.checked)} />Host it in the arena, so others can watch</label>}
         </div>
         <div>

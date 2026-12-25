@@ -1,28 +1,31 @@
 import { useSyncExternalStore } from "react";
 import type { ModelEntry } from "../agents/catalog.ts";
 import type { MatchConfig, MatchSummary, SeatConfig } from "../host/protocol.ts";
-import { LocalFeed } from "./feeds.ts";
+import { LocalFeed, type Saved } from "./feeds.ts";
 import { MatchStore } from "./store.ts";
 
 /** The preview build is one static page with no server behind it. */
 export const PREVIEW = import.meta.env.VITE_PREVIEW === "1";
 
-// ---- routes. The preview keeps its place in memory because its host owns the address bar.
-let memory = "/";
+// ---- routes. The preview's host owns the address bar and passes on only a plain #name.
 const watchers = new Set<() => void>();
-const here = () => (PREVIEW ? memory : location.pathname);
+const here = () => (PREVIEW ? `/${location.hash.slice(1)}` : location.pathname);
 export function go(path: string) {
-  if (PREVIEW) memory = path; else history.pushState(null, "", path);
+  if (PREVIEW) location.hash = path.slice(1); else history.pushState(null, "", path);
   scrollTo(0, 0);
   watchers.forEach((f) => f());
 }
-if (!PREVIEW) addEventListener("popstate", () => watchers.forEach((f) => f()));
+addEventListener(PREVIEW ? "hashchange" : "popstate", () => watchers.forEach((f) => f()));
+export const href = (path: string) => (PREVIEW ? `#${path.slice(1)}` : path);
 export const usePath = () => useSyncExternalStore((f) => { watchers.add(f); return () => { watchers.delete(f); }; }, here);
 
 // ---- the match running in this tab
 let current: MatchStore | null = null;
 export const localMatch = () => current;
 export function startLocal(config: MatchConfig, warm = 0) { current = new MatchStore(new LocalFeed(config, warm)); return current; }
+/** Carry the match in this tab across a reload of the page. */
+export const saveLocal = (): Saved | null => (current?.feed instanceof LocalFeed && !current.over ? current.feed.saved : null);
+export function resumeLocal(saved: Saved | null | undefined) { if (saved?.config && Array.isArray(saved.log)) current = new MatchStore(new LocalFeed(saved.config, 0, saved)); }
 
 /** The exhibition on the front page: house bots, a different field every visit. */
 export function exhibition(): MatchStore {
