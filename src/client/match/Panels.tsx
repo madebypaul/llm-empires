@@ -30,20 +30,21 @@ export function Contestants({ store, names, eyes, setEyes, open }: { store: Matc
         const pl = w.players[p];
         const latest = store.log.findLast((d) => d.player === p && d.tick <= w.tick && (d.intent || d.error));
         const army = w.units.filter((u) => u.owner === p && isMilitary(u.type)).length, folk = w.units.filter((u) => u.owner === p && (u.type === "villager" || u.type === "fisher")).length;
+        const secret = store.playingSeat && p !== store.seat;
         const thinking = store.live && store.thinking.includes(p) && !store.over;
         return (
           <article key={p} className={`seat${pl.alive ? "" : " out"}`} style={tint(p)}>
-            <button className="seat-main" onClick={() => open({ event: 0, decision: latest?.id ?? 0, player: p })}>
+            <button className="seat-main" disabled={secret} onClick={() => open({ event: 0, decision: latest?.id ?? 0, player: p })}>
               <Shield p={p} size={30} />
               <span className="seat-id"><b>{names[p]}</b><small>{maker(store, p)}{thinking ? <em className="thinking"> thinking<i /></em> : null}</small></span>
               <span className="renown"><b>{renown[p].toLocaleString("en-US")}</b><small>renown</small></span>
             </button>
             <div className="meter"><i style={{ width: `${(renown[p] / top) * 100}%` }} /></div>
-            {pl.alive ? (
+            {secret && pl.alive ? <p className="intent fine">Its plans stay hidden until the match ends.</p> : pl.alive ? (
               <>
-                <p className="intent">{latest?.error ? latest.error : latest?.intent ? stop(lower(latest.intent)) : "No orders yet."}</p>
+                <p className="intent">{latest?.error ? latest.error : latest?.intent ? stop(lower(latest.intent)) : p === store.seat ? "Under your command." : "No orders yet."}</p>
                 <div className="tally"><span><b>{army}</b> soldiers</span><span><b>{folk}</b> workers</span><span><b>{pl.kills}</b> kills</span>
-                  <button className={`eye${eyes === p ? " on" : ""}`} aria-pressed={eyes === p} onClick={() => setEyes(eyes === p ? -1 : p)} title={`See only what ${names[p]} sees`}><Icon name="eye" size={16} /><span className="sr">See only what {names[p]} sees</span></button>
+                  {!store.playingSeat && <button className={`eye${eyes === p ? " on" : ""}`} aria-pressed={eyes === p} onClick={() => setEyes(eyes === p ? -1 : p)} title={`See only what ${names[p]} sees`}><Icon name="eye" size={16} /><span className="sr">See only what {names[p]} sees</span></button>}
                 </div>
               </>
             ) : <p className="intent">Out of the match.</p>}
@@ -60,7 +61,11 @@ export function Chronicle({ store, names, open, current }: { store: MatchStore; 
   useMatch(store);
   const [all, setAll] = useState(false);
   const w = store.world;
-  const list = useMemo(() => w.events.filter((e) => e.tick <= w.tick && (all || (e.weight >= 2 && !QUIET.has(e.type)))).slice(-140).reverse(), [w.events, w.events.length, w.tick, all]);
+  const list = useMemo(() => {
+    const known = w.events.filter((e) => store.mayKnow(e)), big = known.filter((e) => e.weight >= 2 && !QUIET.has(e.type));
+    // A young match has few turning points, so the small steps fill in until it does.
+    return (all || big.length < 6 ? known : big).slice(-140).reverse();
+  }, [w.events, w.events.length, all, store.playingSeat]);
   return (
     <section className="chronicle" aria-label="Chronicle">
       <header><h2>Chronicle</h2>
@@ -144,19 +149,19 @@ export function Moment({ store, names, open, setOpen, eyes, setEyes }: { store: 
         {e && <button className="quiet" onClick={() => seek(Math.max(0, e.tick - 6 * TPS))}><Icon name="play" size={14} />Watch it happen</button>}</header>
       {e ? <h2><time>{at(e.tick)}</time><Tell e={e} names={names} /></h2> : <h2 className="mind"><Shield p={player} size={34} /><span>{names[player]}<small>{maker(store, player)}</small></span></h2>}
 
-      {verdicts.length > 0 && <div className="verdicts"><h3>Foresight or luck?</h3>
+      {verdicts.length > 0 && !store.playingSeat && <div className="verdicts"><h3>Foresight or luck?</h3>
         {verdicts.map((v, i) => <p key={i} className={`verdict ${v.verdict}`} style={tint(v.player)}><Shield p={v.player} size={18} /><span><b>{VERDICTS[v.verdict]}.</b> {v.text}</span></p>)}
         <p className="fine">Judged from the record: when each order was given and what its player could see.</p></div>}
 
-      {e && steps.length > 1 && <div className="chain"><h3>How it came to this</h3><ol>
+      {e && steps.length > 1 && !store.playingSeat && <div className="chain"><h3>How it came to this</h3><ol>
         {steps.map((s) => s.k === "d"
           ? <li key={`d${s.d.id}`} className="is-d" style={tint(s.d.player)}><Decision d={s.d} names={names} onSeek={seek} /></li>
           : <li key={`e${s.e.id}`} className={s.e.id === e.id ? "is-e last" : "is-e"} style={tint(s.e.owner)}><button onClick={() => (s.e.id === e.id ? seek(s.e.tick) : setOpen({ event: s.e.id, decision: s.e.decs[0] ?? 0, player: s.e.owner }))}><time>{at(s.e.tick)}</time><Tell e={s.e} names={names} /></button></li>)}
       </ol></div>}
 
       {!e && <Mind store={store} names={names} player={player} d={d} setOpen={setOpen} seek={seek} eyes={eyes} setEyes={setEyes} />}
-      <Ask key={`${open.event}/${player}/${d?.id ?? 0}`} store={store} names={names} player={player} event={e?.id ?? 0} d={d} others={involved.filter((p) => p !== player)} pick={setPlayer} />
-      {d && <Saw store={store} d={d} names={names} />}
+      {store.playingSeat ? <p className="fine">You can question the other side once the match is over.</p> : <Ask key={`${open.event}/${player}/${d?.id ?? 0}`} store={store} names={names} player={player} event={e?.id ?? 0} d={d} others={involved.filter((p) => p !== player)} pick={setPlayer} />}
+      {d && !store.playingSeat && <Saw store={store} d={d} names={names} />}
     </section>
   );
 }

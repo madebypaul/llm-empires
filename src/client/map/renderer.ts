@@ -182,7 +182,7 @@ export class Renderer {
     c.globalAlpha = 1;
     const max = UNITS[u.type].hp;
     if (u.hp < max - 0.5 && size > 15) this.bar(x - size * 0.3, y - size * 0.72, size * 0.6, u.hp / max);
-    if (u.carry >= 1 && u.carryRes && size > 20) { c.fillStyle = { food: "#e6a23c", wood: "#9a6b3a", stone: "#d6d7cf", iron: "#d77a42" }[u.carryRes]; c.strokeStyle = INK; c.lineWidth = 1; c.beginPath(); c.arc(x - size * 0.27, y + size * 0.02, size * 0.1, 0, 7); c.fill(); c.stroke(); }
+    if (u.carry >= 1 && u.carryRes && size > 20) { c.fillStyle = { food: "#e6a23c", wood: "#9a6b3a", stone: "#d6d7cf", iron: "#8fb0c4" }[u.carryRes]; c.strokeStyle = INK; c.lineWidth = 1; c.beginPath(); c.arc(x - size * 0.27, y + size * 0.02, size * 0.1, 0, 7); c.fill(); c.stroke(); }
     if (u.stun > 0) { c.strokeStyle = "#dfe5e6"; c.lineWidth = 2; c.beginPath(); c.ellipse(x, y + size * 0.2, size * 0.34, size * 0.12, 0, 0, 7); c.stroke(); }
   }
 
@@ -231,7 +231,7 @@ export class Renderer {
 
   private shroud(vis: Uint8Array, z: number) {
     const f = this.fog.getContext("2d")!, img = f.createImageData(SIZE, SIZE);
-    for (let i = 0; i < vis.length; i++) { img.data[i * 4] = 9; img.data[i * 4 + 1] = 27; img.data[i * 4 + 2] = 33; img.data[i * 4 + 3] = vis[i] === 2 ? 0 : vis[i] === 1 ? 138 : 244; }
+    for (let i = 0; i < vis.length; i++) { img.data[i * 4] = 9; img.data[i * 4 + 1] = 27; img.data[i * 4 + 2] = 33; img.data[i * 4 + 3] = vis[i] === 2 ? 0 : vis[i] === 1 ? 128 : 255; }
     f.putImageData(img, 0, 0);
     this.c.imageSmoothingEnabled = true;
     this.c.drawImage(this.fog, 0, 0, SIZE * z, SIZE * z);
@@ -244,15 +244,19 @@ export class Renderer {
   }
 
   private labels(w: World, z: number, vis: Uint8Array | null) {
-    const c = this.c;
+    const c = this.c, px = Math.max(13, Math.min(22, 9 + z * 0.42)), taken: [number, number, number, number][] = [];
     c.textAlign = "center"; c.textBaseline = "middle"; c.lineJoin = "round";
-    for (const p of w.places) {
+    c.font = `600 ${px}px ${DISPLAY}`;
+    // Biggest places first; a name that would touch another one waits until you zoom in.
+    const room = z < 13 ? 12 : z < 17 ? 22 : 99, pad = z < 17 ? 26 : 8;
+    for (const p of [...w.places].sort((a, b) => b.size - a.size || a.x - b.x)) {
+      if (taken.length >= room) break;
       if (vis && !vis[Math.floor(p.y) * SIZE + Math.floor(p.x)]) continue;
-      if (z < 10 && p.size < 16) continue;
-      const px = Math.max(12, Math.min(22, 9 + z * 0.42));
-      c.font = `600 ${px}px ${DISPLAY}`;
-      c.strokeStyle = "rgba(14,34,40,.6)"; c.lineWidth = 3.5; c.strokeText(p.name, p.x * z, p.y * z);
-      c.fillStyle = p.kind === "lake" ? "#d9efec" : "#f7f3df"; c.fillText(p.name, p.x * z, p.y * z);
+      const tw = c.measureText(p.name).width / 2 + pad, x = Math.max(tw - pad + 6, Math.min(SIZE * z - tw + pad - 6, p.x * z)), y = p.y * z, h = px / 2 + pad * 0.6;
+      if (taken.some((t) => x - tw < t[2] && x + tw > t[0] && y - h < t[3] && y + h > t[1])) continue;
+      taken.push([x - tw, y - h, x + tw, y + h]);
+      c.strokeStyle = "rgba(14,34,40,.6)"; c.lineWidth = 3.5; c.strokeText(p.name, x, y);
+      c.fillStyle = p.kind === "lake" ? "#d9efec" : "#f7f3df"; c.fillText(p.name, x, y);
     }
   }
 

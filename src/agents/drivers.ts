@@ -1,5 +1,5 @@
 import Anthropic from "@anthropic-ai/sdk";
-import type { Effort, ModelEntry } from "./catalog.ts";
+import { SeatError, type Effort, type ModelEntry } from "./catalog.ts";
 
 export interface Turn { role: "user" | "assistant"; content: string }
 export interface Request { system: string; turns: Turn[]; effort: Effort; maxTokens: number; signal?: AbortSignal; onText?: (delta: string) => void }
@@ -10,8 +10,6 @@ export interface Keys { ANTHROPIC_API_KEY?: string; OPENROUTER_API_KEY?: string;
 
 export const hasKey = (m: ModelEntry, k: Keys) => !!(m.via === "anthropic" ? k.ANTHROPIC_API_KEY : k.OPENROUTER_API_KEY);
 
-/** Shown to spectators, so it says what went wrong without leaking request details. */
-export class SeatError extends Error {}
 
 export function driverFor(m: ModelEntry, keys: Keys): Driver {
   if (!hasKey(m, keys)) throw new SeatError(`No API key is configured for ${m.maker}`);

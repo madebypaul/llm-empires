@@ -9,7 +9,7 @@
     "build": "vite build",
     "build:demo": "vite build --config vite.demo.config.ts",
     "preview": "vite preview",
-    "deploy": "npm run build && wrangler deploy",
+    "deploy": "npm run build && cf deploy --prebuilt",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
     "sim": "tsx scripts/sim.ts"
@@ -29,10 +29,10 @@
     "@types/react": "^19.3.4",
     "@types/react-dom": "^19.3.0",
     "@vitejs/plugin-react": "^6.4.0",
+    "cf": "^1.4.0",
     "tsx": "^4.23.16",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
-    "vitest": "^5.1.2",
-    "wrangler": "^4.177.0"
+    "vitest": "^5.1.2"
   }
 }

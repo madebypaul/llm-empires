@@ -6,3 +6,8 @@ dist-demo
 .env*
 *.log
 .DS_Store
+
+.dev.vars*
+!.dev.vars.example
+!.env.example
+.cloudflare/

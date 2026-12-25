@@ -15,7 +15,7 @@ export function Timeline({ store, open }: { store: MatchStore; open: (o: Open) =
   const cv = useRef<HTMLCanvasElement>(null), strip = useRef<HTMLDivElement>(null);
   const head = store.head.w, total = head.over ? head.tick : head.setup.timeLimit * TPS;
   const x = (t: number) => `${(t / total) * 100}%`;
-  const marks = useMemo(() => head.events.filter((e) => MARKED.has(e.type)), [head.events.length]);
+  const marks = useMemo(() => head.events.filter((e) => MARKED.has(e.type) && store.mayKnow(e)), [head.events.length, store.playingSeat]);
   const sample = Math.floor(head.tick / (5 * TPS));
 
   useEffect(() => {

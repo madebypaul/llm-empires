@@ -79,10 +79,8 @@ export function parseCommands(raw: unknown): { commands: Command[]; rejected: st
   return { commands, rejected };
 }
 
-/** Pull the first balanced JSON object out of a reply that may be fenced or chatty. */
-export function extractJson(text: string): unknown {
-  const start = text.indexOf("{");
-  if (start < 0) throw new Error("The reply held no JSON object");
+/** End of the balanced object that opens at `start`, or -1. */
+function closing(text: string, start: number): number {
   let depth = 0, inStr = false, esc = false;
   for (let i = start; i < text.length; i++) {
     const ch = text[i];
@@ -91,9 +89,24 @@ export function extractJson(text: string): unknown {
     if (ch === '"') inStr = !inStr;
     if (inStr) continue;
     if (ch === "{") depth++;
-    if (ch === "}" && --depth === 0) return JSON.parse(text.slice(start, i + 1));
+    if (ch === "}" && --depth === 0) return i;
   }
-  throw new Error("The reply was cut off before its JSON object closed");
+  return -1;
+}
+
+/** Find the answer object in a reply that may be fenced, chatty or cut short. */
+export function extractJson(text: string): unknown {
+  let cut = false;
+  for (let start = text.indexOf("{"); start >= 0; start = text.indexOf("{", start + 1)) {
+    const end = closing(text, start);
+    if (end < 0) { cut = true; continue; }
+    try {
+      const o = JSON.parse(text.slice(start, end + 1)) as object;
+      // A reply cut short still holds complete inner objects; only the whole answer will do.
+      if ("commands" in o || "intent" in o) return o;
+    } catch { /* braces in prose: keep looking */ }
+  }
+  throw new Error(cut ? "The reply was cut off before its JSON object closed" : "The reply held no JSON object");
 }
 
 export function parseReply(text: string): ParsedReply {

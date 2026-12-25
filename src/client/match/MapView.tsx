@@ -22,6 +22,7 @@ interface Props {
   extra?: RefObject<Partial<Scene> & { grab?: boolean }>;
   onPoint?: (kind: "down" | "move" | "up" | "context", x: number, y: number, e: PointerEvent | MouseEvent) => boolean;
   onPick?: (x: number, y: number) => void;
+  /** A backdrop: no gestures, no labels, always fills its box, with the action pushed aside for the text. */
   still?: boolean;
 }
 
@@ -82,12 +83,17 @@ export function MapView({ store, handle, follow, onFree, eyes, mark, extra, onPo
         } else if (f) held = f;
         const cover = Math.max(r.width, r.height) / SIZE;
         const want = held ? { x: held.x, y: held.y, z: Math.max(cover, r.fit() * (held.tight ? 2.5 : 1.7)) } : { x: SIZE / 2, y: SIZE / 2, z: r.fit() };
+        if (still) {
+          if (!held) { const top = w.players.reduce((m, p) => ((p.history.at(-1) ?? 0) > (m.history.at(-1) ?? 0) ? p : m)); want.x = w.starts[top.id].x; want.y = w.starts[top.id].y; want.z = cover * 1.7; }
+          want.z = Math.max(cover * 1.12, want.z);
+          if (r.width > 940) want.x -= (r.width * 0.2) / want.z; else want.y -= (r.height * 0.16) / want.z;
+        }
         clamp(want);
         Object.assign(goal, want);
       }
       const k = calm ? 1 : 1 - Math.exp(-dt * (live.current.follow ? 2.6 : 12));
       cam.x += (goal.x - cam.x) * k; cam.y += (goal.y - cam.y) * k; cam.z += (goal.z - cam.z) * k;
-      r.draw(cam, { world: w, frac: store.t - Math.floor(store.t), eyes: live.current.eyes, mark: live.current.mark, calm, ...extra?.current });
+      r.draw(cam, { world: w, frac: store.t - Math.floor(store.t), eyes: live.current.eyes, mark: live.current.mark, calm, labels: !still, ...extra?.current });
     };
     raf = requestAnimationFrame(loop);
     if (still) return () => { cancelAnimationFrame(raf); ro.disconnect(); };

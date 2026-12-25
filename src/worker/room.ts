@@ -1,6 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
-import { modelById } from "../agents/catalog.ts";
-import { SeatError, driverFor, hasKey } from "../agents/drivers.ts";
+import { SeatError, modelById } from "../agents/catalog.ts";
+import { driverFor, hasKey } from "../agents/drivers.ts";
 import { answerFromRecord, askPrompt, type AskContext } from "../agents/interrogate.ts";
 import { parseCommands } from "../agents/parse.ts";
 import { TPS } from "../engine/rules.ts";

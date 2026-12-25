@@ -95,7 +95,7 @@ function build(b: CreateBody): MatchConfig | null {
   const names: string[] = [];
   for (const s of b.seats as Record<string, unknown>[]) {
     let base: string;
-    if (s?.kind === "bot" && typeof s.persona === "string" && s.persona in PERSONAS) {
+    if (s?.kind === "bot" && typeof s.persona === "string" && Object.hasOwn(PERSONAS, s.persona)) {
       const persona = s.persona as keyof typeof PERSONAS;
       seats.push({ kind: "bot", persona });
       base = PERSONAS[persona].name;

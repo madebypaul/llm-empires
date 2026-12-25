@@ -35,3 +35,6 @@ export type Effort = "low" | "medium" | "high";
 export const MAX_DECISIONS = 110;
 export const MIN_GAP_MS = 4000;
 export const DECISION_TIMEOUT_MS = 90_000;
+
+/** A reason a seat could not answer, in words fit for spectators. */
+export class SeatError extends Error {}

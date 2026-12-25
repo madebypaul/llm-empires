@@ -1,6 +1,10 @@
-# Copy to .dev.vars for local development. In production use `wrangler secret put NAME`.
+# Copy to .dev.vars for local development. Never commit the copy. For production, see the README.
 # Both keys are optional: without them the arena runs house bots and people only.
 ANTHROPIC_API_KEY=
 OPENROUTER_API_KEY=
 # Lets anyone who can reach the dev server start model matches.
 OPEN_ARENA=yes
+# Set this to require a passcode instead (and remove OPEN_ARENA). Always set it in production.
+ARENA_PASSCODE=
+# Questions spectators may ask models per day, across the site.
+DAILY_QUESTIONS=200

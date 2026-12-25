@@ -1,6 +1,6 @@
 import { Bot } from "../agents/bots.ts";
-import { DECISION_TIMEOUT_MS, MAX_DECISIONS, MIN_GAP_MS, modelById } from "../agents/catalog.ts";
-import { SeatError, type Driver } from "../agents/drivers.ts";
+import { DECISION_TIMEOUT_MS, MAX_DECISIONS, MIN_GAP_MS, SeatError, modelById } from "../agents/catalog.ts";
+import type { Driver } from "../agents/drivers.ts";
 import { observe, render } from "../agents/observe.ts";
 import { parseReply } from "../agents/parse.ts";
 import { playerSystem, playerTurn } from "../agents/prompt.ts";

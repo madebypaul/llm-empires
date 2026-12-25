@@ -1,7 +1,7 @@
 import { observe, render } from "../agents/observe.ts";
 import { TPS } from "../engine/rules.ts";
 import { Sim, cloneWorld, createWorld, hashWorld } from "../engine/sim.ts";
-import type { Command, DecisionRecord, World } from "../engine/types.ts";
+import type { Command, DecisionRecord, GameEvent, World } from "../engine/types.ts";
 import type { AskBody, MatchConfig, Wire } from "../host/protocol.ts";
 
 /** Where a match comes from: this tab, or the arena server. */
@@ -61,6 +61,15 @@ export class MatchStore {
   get ready() { return !!this.config && this.head.w.tick >= Math.min(this.target, 1) && this.behind < 150; }
   get behind() { return this.target - (this.config ? this.head.w.tick : 0); }
   get world() { return this.view.w; }
+  /** True while the viewer holds a seat in a match that is still being fought. */
+  get playingSeat() { return this.seat >= 0 && !this.over && !!this.config && this.head.w.players[this.seat].alive; }
+
+  /** Someone still playing hears only of what touches them, what they can see, and what the whole field would hear. */
+  mayKnow(e: GameEvent) {
+    if (!this.playingSeat || e.owner === this.seat) return true;
+    if (["ambush_set", "chains_laid", "plan_set", "plan_fired", "spotted"].includes(e.type)) return false;
+    return e.other === this.seat || ["begin", "say", "fallen", "victory"].includes(e.type) || !!(e.data.sides as number[] | undefined)?.includes(this.seat);
+  }
 
   private hear(w: Wire) {
     if (w.t === "hello") {
