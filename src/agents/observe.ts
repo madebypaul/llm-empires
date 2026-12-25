@@ -249,6 +249,8 @@ export function render(o: Observation): string {
   }
   L.push(`\nSTORES ${RES.map((r) => `${r} ${Math.floor(me.res[r])}`).join(", ")}. PEOPLE ${me.pop}/${me.cap}. FORGED ${me.techs.map((t) => TECHS[t].label).join(", ") || "nothing"}. RENOWN ${me.renown}.`);
   const v = me.vitals;
+  const idle = o.units.filter((u) => u.type === "villager" && u.idle);
+  if (idle.length) L.push(`IDLE: ${idle.length} villager${idle.length > 1 ? "s have" : " has"} nothing to do: ${idle.map((u) => u.id).join(",")}.`);
   L.push(`HEALTH ${v.health}/100. HAPPINESS ${v.happiness}/100. WEALTH ${v.wealth} gold. POWER ${v.power}.${me.hungry ? ` YOUR PEOPLE HAVE GONE HUNGRY FOR ${me.hungry} SECONDS.` : ""}${me.broken ? ` Pacts you broke: ${me.broken}.` : ""}`);
   if (me.moods.length) L.push(`Lately: ${me.moods.map((m) => `${m.delta > 0 ? "+" : ""}${m.delta} ${m.stat}, ${m.why} (${mins(m.ago)} ago)`).join("; ")}`);
 

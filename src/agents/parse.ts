@@ -35,7 +35,7 @@ const basic = z.discriminatedUnion("do", [
   z.object({ do: z.literal("build"), building, ...at, units: opt(sel) }),
   z.object({ do: z.literal("road"), ...at, x2: coord, y2: coord, units: opt(sel) }),
   z.object({ do: z.literal("repair"), building: number, units: opt(sel) }),
-  z.object({ do: z.literal("train"), unit, count: opt(z.coerce.number()), x: opt(coord), y: opt(coord) }),
+  z.object({ do: z.literal("train"), unit, count: opt(z.coerce.number()), x: opt(coord), y: opt(coord), building: opt(number) }),
   z.object({ do: z.literal("research"), tech }),
   z.object({ do: z.literal("move"), units: sel, ...at, swim }),
   z.object({ do: z.literal("attack"), units: sel, ...at, swim }),

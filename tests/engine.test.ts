@@ -1,7 +1,8 @@
 import { describe, expect, it } from "vitest";
 import { generateMap, rot } from "../src/engine/map.ts";
+import { ringAt } from "../src/engine/blight.ts";
 import { findPath } from "../src/engine/path.ts";
-import { SIZE, TPS, stock } from "../src/engine/rules.ts";
+import { RULES, SIZE, TPS, stock } from "../src/engine/rules.ts";
 import { Sim, cloneWorld, createWorld, hashWorld } from "../src/engine/sim.ts";
 import { N, T, type Command, type MapKind, type UnitType, type World } from "../src/engine/types.ts";
 import { chainOf, judge } from "../src/engine/causes.ts";
@@ -12,8 +13,8 @@ const KINDS: MapKind[] = ["riverlands", "lakeland", "highlands"];
 const tile = (x: number, y: number) => Math.floor(y) * SIZE + Math.floor(x);
 
 /** An open meadow with two camps far apart, so a rule can be tested without the map getting in the way. */
-function meadow(paint?: (w: World) => void) {
-  const w = createWorld({ seed: 5, map: "riverlands", timeLimit: 3600, seats: [{ name: "Ada" }, { name: "Bo" }] });
+function meadow(paint?: (w: World) => void, rules = RULES) {
+  const w = createWorld({ rules, seed: 5, map: "riverlands", timeLimit: 3600, seats: [{ name: "Ada" }, { name: "Bo" }] });
   w.terrain.fill(T.grass); w.node.fill(N.none); w.amount.fill(0);
   w.units = [];
   paint?.(w);
@@ -168,5 +169,91 @@ describe("tactics", () => {
     const junk = [{ do: "nonsense" }, { do: "build", building: "castle", x: 51, y: 51 }, { do: "move", units: ["army"], x: NaN, y: 1e9 }, { do: "train", unit: "dragon" }, { do: "attack" }, { do: "plan", name: "x", when: {}, then: [] }, null] as unknown as Command[];
     expect(m.order(0, ...junk)).toHaveLength(7);
     m.run(2);
+  });
+});
+
+describe("orders carried out the way they were meant", () => {
+  const camp = (m: ReturnType<typeof meadow>, x: number, y: number) => { const b = m.sim.addBuilding("camp", 0, x, y, 0); b.done = 1e6; return b; };
+  const grow = (w: World, code: number, amount: number, ...at: [number, number][]) => { for (const [x, y] of at) { w.node[tile(x, y)] = code; w.amount[tile(x, y)] = amount; } };
+  const see = (w: World) => { for (const v of w.vis) v.fill(1); };
+
+  it("trains people at the home nearest to where they are wanted, or at the one that was named", () => {
+    const m = meadow(rich), here = camp(m, 60, 80), there = camp(m, 100, 80);
+    m.order(0, { do: "train", unit: "villager", x: 104, y: 84 });
+    expect([here.queue.length, there.queue.length]).toEqual([0, 1]);
+    m.order(0, { do: "train", unit: "villager", x: 58, y: 84 });
+    expect([here.queue.length, there.queue.length]).toEqual([1, 1]);
+    m.order(0, { do: "train", unit: "villager", building: there.id });
+    expect([here.queue.length, there.queue.length]).toEqual([1, 2]);
+    expect(m.order(0, { do: "train", unit: "villager", building: 99999 })[0]).toMatch(/failed: #99999 is not/);
+  });
+
+  it("does not train people on ground the blight has taken while another home stands on living land", () => {
+    const m = meadow(rich);
+    m.w.buildings = m.w.buildings.filter((b) => b.owner !== 0);
+    m.w.tick = m.w.blight[0].to;
+    const ring = ringAt(m.w.blight, m.w.tick), dead = camp(m, 2, 2), alive = camp(m, Math.round(ring.x), Math.round(ring.y));
+    m.order(0, { do: "train", unit: "villager", count: 4 });
+    expect([dead.queue.length, alive.queue.length]).toEqual([0, 4]);
+  });
+
+  const crossing = (rules: number) => {
+    const m = meadow((w) => { for (let y = 0; y < SIZE; y++) for (let x = 78; x < 88; x++) w.terrain[tile(x, y)] = T.water; }, rules);
+    const men = m.put("spearman", 0, 6, 74, 80), boat = m.sim.addUnit("galley", 0, 81.5, 80.5, 0);
+    m.order(0, { do: "ferry", units: ["spearman"], x: 92, y: 80 });
+    for (let i = 0; i < 60 * TPS; i++) {
+      m.sim.tick();
+      // Another boat pushes this one off its berth now and then for as long as it is loading.
+      const o = boat.order;
+      if (i % 12 === 0 && o.k === "ferry" && o.phase === "load" && tile(boat.x, boat.y) === o.load) boat.y += 0.7;
+    }
+    return men.filter((u) => !u.aboard && u.x > 88).length;
+  };
+  it("puts people ashore on the far side, even when another boat jostles theirs at the berth", () => {
+    expect(crossing(2)).toBe(0); // how it used to go: straight back onto the shore they came from
+    expect(crossing(RULES)).toBe(6);
+  });
+
+  it("goes on fishing after a boat was moved, and takes a boat along when food is wanted", () => {
+    const m = meadow((w) => { for (let y = 60; y < 100; y++) for (let x = 60; x < 100; x++) w.terrain[tile(x, y)] = T.water; grow(w, N.fish, 500, [64, 64], [94, 94]); });
+    see(m.w);
+    m.sim.addBuilding("dock", 0, 88, 100, 0).done = 1e6;
+    const boat = m.sim.addUnit("fisher", 0, 66.5, 66.5, 0);
+    m.order(0, { do: "move", units: ["fisher"], x: 92, y: 92 });
+    m.run(60);
+    expect(boat.order).toMatchObject({ k: "fish", tile: tile(94, 94) });
+    expect(m.w.amount[tile(94, 94)]).toBeLessThan(500);
+    expect(m.order(0, { do: "gather", units: ["fisher"], resource: "food", x: 66, y: 66 })[0]).toBe("1 fishing");
+    m.run(60);
+    expect(boat.order).toMatchObject({ k: "fish", tile: tile(64, 64) });
+  });
+
+  it("tells who found no place at a full mine instead of sending them across the map", () => {
+    const m = meadow((w) => grow(w, N.gold, 5000, [80, 80], [140, 80]));
+    see(m.w);
+    camp(m, 74, 78);
+    m.put("villager", 0, 5, 78, 82);
+    expect(m.order(0, { do: "gather", units: ["villager"], resource: "gold", x: 80, y: 80 })[0]).toBe("3 gathering gold; 2 left idle, every place at the gold near 80,80 is taken");
+    m.run(60);
+    expect(m.w.units.filter((u) => u.type === "villager").every((u) => u.x < 90)).toBe(true);
+    expect(m.w.units.filter((u) => u.type === "villager" && m.sim.isIdle(u))).toHaveLength(2);
+    // Sent to the far one by name, they go.
+    expect(m.order(0, { do: "gather", units: ["idle:villager"], resource: "gold", x: 140, y: 80 })[0]).toBe("2 gathering gold");
+  });
+
+  it("plays a battle that began under the old rules by the old rules", () => {
+    // The fingerprint was taken from the code as it was before the rules had numbers.
+    const w = createWorld({ seed: 7, map: "lakeland", timeLimit: 3600, seats: [{ name: "Ada" }, { name: "Bo" }, { name: "Cy" }] }), sim = new Sim(w);
+    const script: Command[][] = [
+      [{ do: "gather", units: ["villager:3"], resource: "food" }, { do: "train", unit: "villager", count: 3, x: w.starts[0].x + 8, y: w.starts[0].y }],
+      [{ do: "gather", units: ["idle:villager"], resource: "wood" }, { do: "build", building: "storehouse", x: w.starts[0].x + 6, y: w.starts[0].y + 6 }],
+      [{ do: "gather", units: ["villager"], resource: "gold" }], [{ do: "gather", units: ["villager"], resource: "stone" }], [{ do: "gather", units: ["villager:4"], resource: "food" }],
+    ];
+    let id = 1;
+    for (let k = 0; k < 10; k++) {
+      for (let p = 0; p < 3; p++) sim.apply({ id: id++, player: p, seen: w.tick, commands: script[(k + p) % script.length] });
+      for (let i = 0; i < 60 * TPS; i++) sim.tick();
+    }
+    expect(hashWorld(w)).toBe(2530209692);
   });
 });

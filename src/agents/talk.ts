@@ -273,6 +273,18 @@ const NO_MORE: Line[] = [
   (f) => `I have given my word often enough this season, ${f.them}.`, (f) => `If I make peace with everybody, whom do I fight, ${f.them}?`, (f) => `My pacts are sold out, ${f.them}. Try in ${f.month === "December" ? "spring" : "a month"}.`, (f) => `One promise at a time, ${f.them}. I lose track otherwise.`,
   (f) => `Good fences, ${f.them}. We have those already.`, (f) => `No. I sleep better with one enemy awake, ${f.them}.`, (f) => `I do not need it, ${f.them}, and you did not say what it pays.`, (f) => `Let us keep it interesting, ${f.them}.`,
 ];
+const STRANGER_NO: Line[] = [
+  (f) => `I have never seen your banner, ${f.them}. Let us meet first.`, (f) => `Peace with whom? I have not laid eyes on you yet, ${f.them}.`,
+  (f) => `I sign nothing with people I have never met, ${f.them}. Send somebody I can look in the eye.`, (f) => `A letter costs you nothing, ${f.them}. Put some gold beside it and I will read it again.`,
+  (f) => `Come to ${f.place} first, ${f.them}. Then we talk.`, (f) => `Too soon, ${f.them}. I do not know if you are worth fighting.`,
+  (f) => `You write to everybody, I hear. What is your word worth, ${f.them}?`, (f) => `Generous, ${f.them}, for a stranger. What do you want?`,
+];
+const SHY_NO: Line[] = [
+  (f) => `Not yet, ${f.them}. I watch what you do before I believe what you write.`, (f) => `My riders have only just warmed up, ${f.them}. Later, perhaps.`,
+  (f) => `I will think it over, ${f.them}. Ask me again when the month has turned.`, (f) => `And what would I get for it, ${f.them}? Quiet I already have.`,
+  (f) => `No. A wall keeps its promises, ${f.them}. A neighbour may not.`, (f) => `You ask before we have even crossed swords, ${f.them}. No.`,
+  (f) => `The terms are thin, ${f.them}. Put something on the scale.`, (f) => `Tempting, ${f.them}. But no.`,
+];
 const FAITHLESS_NO: Line[] = [(f) => `Your name has ${f.n} broken pacts next to it, ${f.them}. No.`, (f) => `A pact with you, ${f.them}? I would rather hold a snake.`, (f) => `${f.n} broken pacts, ${f.them}. My clerk has you in red ink.`, (f) => `Takes one to know one, ${f.them}. No.`];
 const THIEF_NO: Line[] = [
   (f) => `Peace? Your thief left a boot in my storehouse, ${f.them}. No.`, (f) => `First you rob me, then you write to me, ${f.them}. Not this month.`,
@@ -471,6 +483,9 @@ export function talk(o: Observation, m: TalkMemory, mind: Mind): { commands: Com
   // ---- Offers first: they lapse.
   const worthTo = (s: Stock) => RES.reduce((n, r) => n + s[r] * VALUE[r] * (o.me.res[r] < 45 || r === mind.short ? 1.6 : o.me.res[r] > 260 ? 0.55 : 1), 0);
   const pacts = alive.filter((r) => r.pact);
+  const wish = mind.way === "the word" ? 1 : mind.way === "trade" || mind.way === "walls" ? 0.6 : mind.persona === "lancer" ? 0.1 : 0.35;
+  /** Whether this ruler is in the mood to take a rival at their word. It thinks the matter over again every ten minutes. */
+  const trusts = (r: Rival) => nth(o.me.id * 37 + r.id * 61 + Math.floor(now / 600) * 23, 100) < 25 + wish * 60;
   for (const q of o.offers) {
     const r = rival(q.from);
     if (q.from === o.me.id || !r || q.left > OFFER_FOR - 7) continue;
@@ -491,6 +506,8 @@ export function talk(o: Observation, m: TalkMemory, mind: Mind): { commands: Com
       else if (q.kind === "alliance" && r.met < 0) { because = "I have never even seen them"; text = set(NEVER_SEEN, r); }
       else if (pacts.length >= mind.maxPacts && !need && !r.pact) { because = `I already have ${pacts.length} pact${pacts.length > 1 ? "s" : ""}, and somebody has to be left to fight`; text = set(NO_MORE, r); }
       else if (cost > gain + 60 && !mind.losing) { because = "they want to be paid for it"; text = set(NO_PAY, r, { res: goods(q.want) }); }
+      else if (r.met < 0 && !need && gain - cost < 40) { because = "I have never even seen them, and words are cheap"; text = set(STRANGER_NO, r); }
+      else if (!need && !r.pact && gain - cost < 40 && !trusts(r)) { because = "I do not know yet what their word is worth"; text = set(SHY_NO, r); }
       else { accept = true; because = need ? "I have enough enemies as it is" : "a quiet border lets me build"; text = set(YES_PACT, r, { n: q.minutes }); }
     }
     m.at[`met:${q.kind}:${r.id}`] = now;
@@ -519,7 +536,6 @@ export function talk(o: Observation, m: TalkMemory, mind: Mind): { commands: Com
     }
     const war = mind.wars.filter((x) => rival(x) && !rival(x)!.pact);
     const press = war.length >= 2 || (mind.losing && war.length >= 1);
-    const wish = mind.way === "the word" ? 1 : mind.way === "trade" || mind.way === "walls" ? 0.6 : mind.persona === "lancer" ? 0.1 : 0.35;
     if (!commands.length && since("pact") > (press ? 100 : 420) && (press || (pacts.length < mind.maxPacts && now > 240 && nth(seed * 31, 100) < wish * 30))) {
       const pool = press ? partners.filter((r) => war.includes(r.id) && r.id !== mind.prey) : partners.filter((r) => !r.pact && r.id !== mind.prey && r.met >= 0 && !aggrieved(r));
       const r = pool.filter((q) => since(`pact:${q.id}`) > (press ? 200 : 700)).sort((a, b) => b.renown - a.renown)[0];

@@ -1,7 +1,7 @@
 import { useSyncExternalStore } from "react";
 import { HOUSES } from "../agents/bots.ts";
 import type { ModelEntry } from "../agents/catalog.ts";
-import { ENGINE } from "../engine/rules.ts";
+import { ENGINE, RULES } from "../engine/rules.ts";
 import type { MatchConfig, MatchSummary, SeatConfig } from "../host/protocol.ts";
 import { LocalFeed, type Saved } from "./feeds.ts";
 import { MatchStore } from "./store.ts";
@@ -43,7 +43,7 @@ export function exhibition(): MatchStore {
   const seed = 1 + Math.floor(Math.random() * 9000);
   return startLocal({
     id: "local", createdAt: Date.now(), engine: ENGINE, seats: HOUSES.map((h) => ({ kind: "bot", persona: h.persona }) as SeatConfig),
-    setup: { seed, map: (["riverlands", "lakeland", "highlands"] as const)[seed % 3], timeLimit: 3600, seats: HOUSES.map((h) => ({ name: h.name })) },
+    setup: { rules: RULES, seed, map: (["riverlands", "lakeland", "highlands"] as const)[seed % 3], timeLimit: 3600, seats: HOUSES.map((h) => ({ name: h.name })) },
   }, 5 * 60 * (6 + (seed % 5)));
 }
 

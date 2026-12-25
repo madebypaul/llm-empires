@@ -31,6 +31,8 @@ export interface MatchSetup {
   /** Match length in simulated seconds. Highest renown wins when the bell rings. */
   timeLimit: number;
   seats: SeatInfo[];
+  /** See RULES. */
+  rules?: number;
 }
 
 export type Order =
@@ -138,7 +140,7 @@ export type BasicCommand =
   | { do: "build"; building: BuildingType; x: number; y: number; units?: string[] }
   | { do: "road"; x: number; y: number; x2: number; y2: number; units?: string[] }
   | { do: "repair"; building: number; units?: string[] }
-  | { do: "train"; unit: UnitType; count?: number; x?: number; y?: number }
+  | { do: "train"; unit: UnitType; count?: number; x?: number; y?: number; building?: number }
   | { do: "research"; tech: Tech }
   | { do: "move"; units: string[]; x: number; y: number; swim?: boolean }
   | { do: "attack"; units: string[]; x: number; y: number; swim?: boolean }

@@ -6,6 +6,11 @@ export const TPS = 5;
 export const SIZE = 256;
 /** Raised whenever the rules change so much that older matches can no longer be replayed. */
 export const ENGINE = 2;
+/**
+ * Raised for smaller changes to how orders are carried out. A match is played to its end, and replayed
+ * for ever, by the rules it began with; one without a number began before there were any.
+ */
+export const RULES = 3;
 /** Empires on one map. */
 export const MAX_SEATS = 16;
 export const ticks = (seconds: number) => Math.round(seconds * TPS);
@@ -163,6 +168,10 @@ export const MAX_CHAINS_PER_ORDER = 6;
 export const MAX_PLANS = 6;
 export const GALLEY_CAPACITY = 8;
 export const CARRY = 10;
+/** When a seam is full, villagers look for another one no more than this many tiles farther away. */
+export const ROAM = 20;
+/** Villagers whose work runs out do not set off on their own for anything farther than this. */
+export const TREK = 45;
 /** Resource per second per worker. */
 export const GATHER = { berries: 0.4, farm: 0.27, wood: 0.34, stone: 0.24, iron: 0.22, gold: 0.18, fish: 0.34 };
 /** What a tile near home holds. Deposits farther out hold several times more: see map.ts. */

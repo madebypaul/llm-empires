@@ -99,6 +99,9 @@ function regions(w: World) {
 }
 const regionsFor = (w: World, d: Domain) => { const r = regions(w); return d === "boat" ? r.sea : d === "foot" || d === "horse" ? r.land : r.both; };
 
+/** Whether a way of this kind joins two tiles at all. */
+export const connected = (w: World, a: number, b: number, d: Domain) => { const r = regionsFor(w, d); return r[a] !== 0 && r[a] === r[b]; };
+
 /** The goal itself, or the nearest tile to it that can be reached from `start` at all. */
 function reachable(w: World, start: number, goal: number, d: Domain): number {
   const r = regionsFor(w, d), home = r[start];

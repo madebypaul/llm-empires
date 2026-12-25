@@ -1,6 +1,6 @@
 import { HOUSES } from "../agents/bots.ts";
 import { modelById } from "../agents/catalog.ts";
-import { ENGINE, MAX_SEATS } from "../engine/rules.ts";
+import { ENGINE, MAX_SEATS, RULES } from "../engine/rules.ts";
 import type { MapKind } from "../engine/types.ts";
 import { LENGTHS, type MatchConfig, type SeatConfig } from "../host/protocol.ts";
 
@@ -38,7 +38,7 @@ export function build(b: CreateBody): MatchConfig | null {
   for (const h of HOUSES.slice(0, MAX_SEATS - seats.length)) { seats.push({ kind: "bot", persona: h.persona }); names.push(h.name); }
   const map = MAPS.includes(b.map as MapKind) ? (b.map as MapKind) : MAPS[seed % 3];
   const id = [...crypto.getRandomValues(new Uint8Array(10))].map((v) => LETTERS[v % 32]).join("");
-  return { id, createdAt: Date.now(), engine: ENGINE, open: true, setup: { seed, map, timeLimit: minutes * 60, seats: names.map((name) => ({ name })) }, seats };
+  return { id, createdAt: Date.now(), engine: ENGINE, open: true, setup: { rules: RULES, seed, map, timeLimit: minutes * 60, seats: names.map((name) => ({ name })) }, seats };
 }
 
 /** What a set of keys opens: the seat its holder plays, and the model seats they may counsel. */

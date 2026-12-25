@@ -6,12 +6,14 @@ import { driverFor } from "../src/agents/drivers.ts";
 import { answerFromRecord, askPrompt } from "../src/agents/interrogate.ts";
 import { observe, render } from "../src/agents/observe.ts";
 import { parseReply } from "../src/agents/parse.ts";
+import { Bot, HOUSES } from "../src/agents/bots.ts";
 import { rulebook } from "../src/agents/prompt.ts";
-import { SIZE } from "../src/engine/rules.ts";
+import { RULES, SIZE, TPS } from "../src/engine/rules.ts";
 import { Sim, createWorld, hashWorld } from "../src/engine/sim.ts";
 import { MatchHost } from "../src/host/match.ts";
 import type { MatchConfig, Wire } from "../src/host/protocol.ts";
 import { MatchStore, type Feed } from "../src/client/store.ts";
+import { rules } from "../src/worker/agents.ts";
 
 const answer = JSON.stringify({ intent: "open with villagers", expect: "food comes in", reasoning: "berries are close", commands: [{ do: "gather", units: ["idle:villager"], resource: "food" }, { do: "train", unit: "villager" }, { do: "summon", unit: "dragon" }], notes: "berries first" });
 const replying = JSON.stringify({ ...JSON.parse(answer), reply: "Agreed, wood first.", commands: [{ do: "gather", units: ["villager:3"], resource: "wood" }] });
@@ -197,4 +199,40 @@ describe("a match with a model in it", () => {
     expect(asked).toHaveLength(2);
     expect(asked[1].body.messages.at(-1).content).toContain("Do you want my wood?");
   }, 20_000);
+});
+
+describe("the house bots", () => {
+  it("do not all take a stranger at their word", () => {
+    const signed = [1, 2, 3].map((seed) => {
+      const w = createWorld({ rules: RULES, seed, map: "riverlands", timeLimit: 3600, seats: HOUSES.map((h) => ({ name: h.name })) }), sim = new Sim(w);
+      const bots = HOUSES.map((h) => new Bot(h.persona)), last = HOUSES.map(() => 0);
+      let id = 1;
+      const act = (player: number, commands: never[] | object[]) => sim.apply({ id: id++, player, seen: w.tick, commands: commands as never });
+      for (let i = 0; i < 150 * TPS; i++) {
+        // The first empire writes to everybody as soon as the battle opens.
+        if (w.tick % 300 === 60) act(0, w.players.slice(1).map((p) => ({ do: "offer", to: p.name, kind: "peace", minutes: 10 })));
+        for (let p = 1; p < 16; p++) if (w.tick % 30 === p) { const d = bots[p].decide(observe(sim, p, last[p])); last[p] = w.tick; act(p, d.commands); }
+        sim.tick();
+      }
+      return w.pacts.filter((p) => p.a === 0 || p.b === 0).length;
+    });
+    for (const n of signed) expect(n).toBeLessThanOrEqual(5);
+  });
+
+  it("send a villager who found no place at a mine to something else", () => {
+    const w = createWorld({ rules: RULES, seed: 3, map: "riverlands", timeLimit: 3600, seats: [{ name: "Ada" }, { name: "Bo" }] }), sim = new Sim(w), bot = new Bot("steward");
+    const first = bot.decide(observe(sim, 0)).commands.find((c) => c.do === "gather");
+    if (first?.do !== "gather") throw new Error("no work was given out");
+    const again = new Bot("steward").decide(observe(sim, 0, 0, [`0 gathering ${first.resource}; 3 left idle, every place at the ${first.resource} near ${first.x},${first.y} is taken`]));
+    const same = again.commands.filter((c) => c.do === "gather" && c.resource === first.resource && c.x !== undefined && Math.hypot(c.x - first.x!, c.y! - first.y!) < 8);
+    expect(same).toHaveLength(0);
+    expect(again.commands.some((c) => c.do === "gather")).toBe(true);
+  });
+});
+
+describe("the guide", () => {
+  it("shows no number with a long tail of decimals", () => {
+    expect(rules()).not.toMatch(/\d\.\d{3,}/);
+    expect(rules()).toContain("1.8 food a minute per person, 2.7 for soldiers");
+  });
 });

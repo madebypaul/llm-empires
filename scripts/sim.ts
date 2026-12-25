@@ -2,7 +2,7 @@
 import { Bot, HOUSES } from "../src/agents/bots.ts";
 import { observe, render } from "../src/agents/observe.ts";
 import { clock, plain, tell } from "../src/engine/chronicle.ts";
-import { TPS } from "../src/engine/rules.ts";
+import { RULES, TPS } from "../src/engine/rules.ts";
 import { Sim, createWorld } from "../src/engine/sim.ts";
 import type { MapKind } from "../src/engine/types.ts";
 
@@ -16,7 +16,7 @@ let ms = 0, total = 0, lateMs = 0, lateTicks = 0, looks = 0, lookMs = 0, worst =
 
 for (let g = 0; g < n; g++) {
   const order = seats.map((_, i) => seats[(i + g) % seats.length]);
-  const w = createWorld({ seed: seed0 + g, map: maps[(seed0 + g) % maps.length], timeLimit: limit, seats: order.map((p) => ({ name: p.name })) });
+  const w = createWorld({ rules: RULES, seed: seed0 + g, map: maps[(seed0 + g) % maps.length], timeLimit: limit, seats: order.map((p) => ({ name: p.name })) });
   const sim = new Sim(w), bots = order.map((p) => new Bot(p.persona));
   const last = order.map(() => 0), results = order.map(() => [] as string[]);
   let id = 1;

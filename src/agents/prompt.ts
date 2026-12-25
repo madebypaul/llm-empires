@@ -5,6 +5,8 @@ import {
 import type { BuildingType, Stock, Tech, UnitType } from "../engine/types.ts";
 
 const price = (c: Stock) => RES.filter((r) => c[r]).map((r) => `${c[r]} ${r}`).join(" + ") || "free";
+/** At most one decimal: 1.8, not 1.7999999999999998. */
+const tidy = (n: number) => String(Math.round(n * 10) / 10);
 const pct = (n: number) => `${Math.round(n * 100)}%`;
 
 /** The rulebook, generated from the same constants the engine runs on. */
@@ -51,7 +53,7 @@ TIME
 Ten minutes of play are one month; matches begin on 1 March, and two hours are a year. A day and a night together last 24 minutes. At night everyone sees less far and thieves are harder to spot. Farms and berries yield less from late autumn, down to half in the depth of winter. Fish do not mind.
 
 PEOPLE
-- Everyone eats: ${UPKEEP.worker * 60} food a minute per person, ${UPKEEP.soldier * 60} for soldiers. With nothing left to eat, health and happiness fall, work and fighting suffer, and soldiers desert.
+- Everyone eats: ${tidy(UPKEEP.worker * 60)} food a minute per person, ${tidy(UPKEEP.soldier * 60)} for soldiers. With nothing left to eat, health and happiness fall, work and fighting suffer, and soldiers desert.
 - Health (0 to 100) comes from food, roofs, a hospital, tended wounds and mild weather. Below ${VITALS.dying} people die.
 - Happiness (0 to 100) comes from food, roofs, quiet, a market, victories and a ruler who keeps their word. Defeats, raids, thefts and broken pacts lower it. Below ${VITALS.desert} soldiers slip away, below ${VITALS.unrest} there is unrest, above ${VITALS.settlers} settlers arrive on their own.
 - Both change how fast people work and how hard they fight. Wealth is what your stores are worth in gold. Power is army, walls and forge work.
@@ -69,11 +71,11 @@ An empire whose last ${HUBS.join(", ").replace(/, (\w+)$/, " or $1")} falls has 
 }
 
 export const COMMANDS = `COMMANDS (each is a JSON object with "do")
-{"do":"gather","units":["villager:3"],"resource":"wood","x":10,"y":14}   food, wood, stone, iron or gold. x,y optional, a hint for where
+{"do":"gather","units":["villager:3"],"resource":"wood","x":10,"y":14}   food, wood, stone, iron or gold. x,y optional, where to look. A seam holds few hands: the answer says who found no place and stands idle. With food, fishing boats go too
 {"do":"build","building":"house","x":34,"y":31,"units":["villager:2"]}   x,y is its top left tile; snaps to the nearest legal site within 6
 {"do":"repair","building":31,"units":["villager:2"]}   also resumes an abandoned site and puts out fires; building is the number after #
 {"do":"road","x":32,"y":34,"x2":40,"y2":42}   2 wood per tile
-{"do":"train","unit":"archer","count":3,"x":35,"y":35}   x,y optional rally point
+{"do":"train","unit":"archer","count":3,"x":35,"y":35}   x,y optional: where you want them; the building that gets them there soonest trains them. Add "building":31 to choose it yourself
 {"do":"research","tech":"mail"}
 {"do":"move","units":["scout"],"x":80,"y":40}   goes there without stopping to fight. Add "swim":true to go straight through deep water
 {"do":"attack","units":["army"],"x":80,"y":40}   fights anything on the way, then burns buildings near the target. "swim":true as above
@@ -81,7 +83,7 @@ export const COMMANDS = `COMMANDS (each is a JSON object with "do")
 {"do":"ambush","units":["archer:6"],"x":38,"y":44,"trigger":5}   hides in the forest nearest x,y, holds fire until an enemy is within trigger tiles (2 to 7)
 {"do":"retreat","units":["army"]}   back to the hospital, or home. "swim":true as above
 {"do":"chains","x":40,"y":45,"x2":44,"y2":45}   a line of up to 6 chains, slid into nearby tall grass
-{"do":"ferry","units":["spearman:6"],"x":83,"y":70}   nearest free galley picks them up (${GALLEY_CAPACITY} each) and lands them close to x,y
+{"do":"ferry","units":["spearman:6"],"x":83,"y":70}   nearest free galley picks them up (${GALLEY_CAPACITY} each) and lands them close to x,y. Villagers can ride as well
 {"do":"squad","units":["archer:6"],"name":"reeds"}   afterwards "@reeds" names them
 {"do":"path","name":"trade","why":"..."}   tells spectators which way you have chosen to play, or that you changed your mind
 {"do":"say","to":"<rival>","text":"...","reply":812}   a private letter. Without "to" everyone hears it. "reply" is the number in brackets of the letter you answer

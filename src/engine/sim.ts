@@ -1,11 +1,11 @@
 import { bite, blightStage, drawBlight, ringAt, ringPlace, safeRing, within } from "./blight.ts";
 import { generateMap, placeName } from "./map.ts";
 import { exchange, lapse, makeOffer, answerOffer, breakPact, sayTo, sendTribute, setPath, takeCounsel, giveReply } from "./diplomacy.ts";
-import { findPath, groundChanged, isLand, spread, tileCost, type Domain } from "./path.ts";
+import { connected, findPath, groundChanged, isLand, spread, tileCost, type Domain } from "./path.ts";
 import {
   BUILDINGS, CAMP_SLOW, CARRY, CHAIN_COST, CHARGE_MULT, CHARGE_RUN, DAY_TICKS, GALLEY_CAPACITY, GATHER, HUBS, LOOT, MAX_CHAINS_PER_ORDER, MAX_PLANS,
   MAX_POP, MAX_SEATS, RES, SIZE, START_RES, START_VILLAGERS, STORES, SUNRISE, SUNSET, TECHS, TPS, UNITS, VITALS, daylight, drownChance, fightRate, glanceChance, harvest,
-  isBoat, isMilitary, isSoldier, sightAt, stock, ticks, workRate, worth,
+  ROAM, TREK, isBoat, isMilitary, isSoldier, sightAt, stock, ticks, workRate, worth,
 } from "./rules.ts";
 import { homeward, runErrand, startErrand } from "./stealth.ts";
 import {
@@ -54,6 +54,9 @@ function circle(r: number) {
   }
   return CIRCLES[r];
 }
+
+/** A boat lies at its berth even when another one has pushed it a little to the side. */
+const moored = (boat: { x: number; y: number }, berth: number) => dist(boat.x, boat.y, tx(berth), ty(berth)) <= 1.5;
 
 export const domainOf = (t: UnitType): "foot" | "horse" | "boat" =>
   UNITS[t].kind === "boat" ? "boat" : UNITS[t].kind === "cavalry" ? "horse" : "foot";
@@ -136,9 +139,12 @@ export class Sim {
   private veins: number[][] = [];
   /** 1 where two players have agreed not to fight, 2 where they are allies. */
   private treaty = new Uint8Array(MAX_SEATS * MAX_SEATS);
+  /** Played by the third set of rules or a later one. */
+  private third: boolean;
 
   constructor(w: World) {
     this.w = w;
+    this.third = (w.setup.rules ?? 2) >= 3;
     for (let i = 0; i < w.node.length; i++) if (w.node[i]) (this.veins[w.node[i]] ??= []).push(i);
     this.index();
     this.treaties();
@@ -429,7 +435,11 @@ export class Sim {
         const d = UNITS[c.unit];
         if (!d) return `train failed: no unit called ${c.unit}`;
         if (d.needs && !this.has(p.id, d.needs)) return `train ${c.unit} failed: needs a finished ${d.needs}`;
-        const shops = w.buildings.filter((b) => b.owner === p.id && d.from.includes(b.type) && b.done >= b.need);
+        let shops = w.buildings.filter((b) => b.owner === p.id && d.from.includes(b.type) && b.done >= b.need);
+        if (this.third && c.building !== undefined) {
+          shops = shops.filter((b) => b.id === Number(c.building));
+          if (!shops.length) return `train ${c.unit} failed: #${c.building} is not a finished ${d.from.join(" or ")} of yours`;
+        }
         if (!shops.length) return `train ${c.unit} failed: needs a finished ${d.from.join(" or ")}`;
         const count = Math.max(1, Math.min(10, Math.floor(c.count ?? 1)));
         const cap = this.cap(p.id);
@@ -439,7 +449,7 @@ export class Sim {
           if (!this.can(p, d.cost)) { why = `need ${this.lacks(p, d.cost)}`; break; }
           // A camp trains slowly, so it counts as busier than it is.
           const wait = (b: Building) => (b.queue.length + 1) * (b.type === "camp" ? CAMP_SLOW : 1);
-          const shop = shops.reduce((a, b) => (wait(b) < wait(a) ? b : a));
+          const shop = this.third ? this.shop(shops, c.unit, c.x, c.y) : shops.reduce((a, b) => (wait(b) < wait(a) ? b : a));
           if (shop.queue.length >= 8) { why = "queues are full"; break; }
           this.pay(p, d.cost);
           shop.queue.push({ unit: c.unit, left: Math.round(ticks(d.time) * (shop.type === "camp" ? CAMP_SLOW : 1)), dec });
@@ -463,8 +473,12 @@ export class Sim {
       }
       case "gather": {
         if (!RES.includes(c.resource)) return `gather failed: unknown resource ${c.resource}`;
+        const boats = this.third && c.resource === "food" ? this.select(p.id, c.units, c.x ?? w.starts[p.id].x, c.y ?? w.starts[p.id].y, (u) => u.type === "fisher") : [];
+        const berths = c.x === undefined || c.y === undefined ? [] : spread(w, clampTile(c.x), clampTile(c.y), boats.length, "boat");
+        // A boat goes where it was sent and casts its nets there.
+        boats.forEach((u, i) => this.order(u, berths.length ? { k: "move", x: tx(berths[i % berths.length]), y: ty(berths[i % berths.length]), swim: 0 } : { k: "fish", tile: -1, back: false }, dec));
         const us = this.select(p.id, c.units, c.x ?? w.starts[p.id].x, c.y ?? w.starts[p.id].y, (u) => u.type === "villager");
-        if (!us.length) return "gather failed: no such villagers";
+        if (!us.length) return boats.length ? `${boats.length} fishing` : "gather failed: no such villagers";
         for (const u of us) {
           this.order(u, {
             k: "gather", res: c.resource, tile: -1, farm: 0, back: false,
@@ -473,7 +487,17 @@ export class Sim {
           u.job = c.resource;
           if (u.carryRes !== c.resource) u.carry = 0;
         }
-        return `${us.length} gathering ${c.resource}`;
+        const fleet = boats.length ? `, ${boats.length} fishing` : "";
+        if (!this.third) return `${us.length} gathering ${c.resource}`;
+        // Everybody looks for a place at once, so that whoever finds none is known before the answer goes out.
+        const left = new Map<string, number>();
+        for (const u of us) {
+          const why = this.findNode(u, u.order as Extract<Order, { k: "gather" }>, RES_NODE[c.resource]);
+          if (why) left.set(why, (left.get(why) ?? 0) + 1);
+        }
+        const none = [...left.values()].reduce((s, k) => s + k, 0);
+        if (!none) return `${us.length} gathering ${c.resource}${fleet}`;
+        return `${us.length - none} gathering ${c.resource}${fleet}; ${[...left].map(([why, k]) => `${k} left idle, ${why}`).join("; ")}`;
       }
       case "build": {
         const d = BUILDINGS[c.building];
@@ -596,6 +620,20 @@ export class Sim {
   }
 
   /** The main home: a keep before a village before a camp. */
+  /**
+   * Where somebody is trained soonest: the line at the door, the training, and the walk to where they are wanted.
+   * Buildings on ground that is lost, or will be when nobody says where the recruits should go, come last.
+   */
+  private shop(shops: Building[], unit: UnitType, x?: number, y?: number): Building {
+    const w = this.w, wanted = x !== undefined && y !== undefined, ring = wanted ? ringAt(w.blight, w.tick) : safeRing(w), d = UNITS[unit];
+    const takes = (b: Building) => {
+      const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+      return b.queue.reduce((s, q) => s + q.left, 0) / TPS + d.time * (b.type === "camp" ? CAMP_SLOW : 1) + (wanted ? (dist(cx, cy, x, y) * 1.3) / d.speed : 0)
+        + (within(ring, cx, cy) ? 0 : 1000) + (b.queue.length >= 8 ? 1e6 : 0);
+    };
+    return shops.reduce((a, b) => (takes(b) < takes(a) ? b : a));
+  }
+
   /** The chief home of an empire: finished before unfinished, with a future before doomed, great before small. */
   hub(p: number): Building | undefined {
     const ring = safeRing(this.w);
@@ -1431,6 +1469,7 @@ export class Sim {
       case "move": case "retreat": {
         const got = this.go(u, o.x, o.y, 0.3);
         if (got && u.type === "thief") { u.order = { k: "idle" }; return; }
+        if (got && u.type === "fisher" && this.third) { u.order = { k: "fish", tile: -1, back: false }; return; }
         if (got) u.order = isMilitary(u.type) ? { k: "guard", x: u.x, y: u.y } : { k: "idle" };
         return;
       }
@@ -1476,7 +1515,7 @@ export class Sim {
       case "board": {
         const boat = this.units.get(o.boat);
         if (!boat || boat.order.k !== "ferry" || boat.order.phase !== "load") { u.order = isMilitary(u.type) ? { k: "guard", x: u.x, y: u.y } : { k: "idle" }; return; }
-        if (dist(u.x, u.y, boat.x, boat.y) < 2.1 && tileOf(boat.x, boat.y) === boat.order.load) {
+        if (dist(u.x, u.y, boat.x, boat.y) < 2.1 && (tileOf(boat.x, boat.y) === boat.order.load || (this.third && moored(boat, boat.order.load)))) {
           if (w.units.filter((q) => q.aboard === boat.id).length < GALLEY_CAPACITY) { u.aboard = boat.id; u.hidden = false; }
           return;
         }
@@ -1618,9 +1657,10 @@ export class Sim {
       return;
     }
     const code = RES_NODE[o.res];
+    if (this.third && o.tile >= 0 && (w.tick + u.id) % 25 === 0 && !within(ringAt(w.blight, w.tick), tx(o.tile), ty(o.tile))) o.tile = -1;
     if (o.tile < 0 || w.node[o.tile] !== code || w.amount[o.tile] === 0) {
       if ((w.tick + u.id) % 5 !== 0) return;
-      this.findNode(u, o, code);
+      this.findNode(u, o, code, true);
       return;
     }
     const got = this.go(u, tx(o.tile), ty(o.tile), 0.95);
@@ -1648,7 +1688,8 @@ export class Sim {
     return best;
   }
 
-  private findNode(u: Unit, o: Extract<Order, { k: "gather" }>, code: number) {
+  /** Find this villager something to work on. Returns why it was left idle, or "". */
+  private findNode(u: Unit, o: Extract<Order, { k: "gather" }>, code: number, again = false): string {
     const w = this.w;
     const hx = o.nx >= 0 ? o.nx : u.x, hy = o.ny >= 0 ? o.ny : u.y;
     const home = this.dropoff(u, STORES);
@@ -1660,26 +1701,69 @@ export class Sim {
         if (q.order.farm) farmed.add(q.order.farm);
       }
     }
-    let best = -1, bd = 1e9;
     const limit = code === N.wood ? 1 : 3, vis = w.vis[u.owner], ring = ringAt(w.blight, w.tick);
-    for (const i of this.vein(code)) {
-      if (w.node[i] !== code || vis[i] === 0 || !within(ring, tx(i), ty(i))) continue;
-      const near = dist(tx(i), ty(i), hx, hy);
-      if (near >= bd || (busy.get(i) ?? 0) >= limit) continue;
-      const d = near + (home ? rectDist(home, tx(i), ty(i)) * 0.7 : 0);
-      if (d < bd && this.edge(i)) { bd = d; best = i; }
+    const shut: number[] = [];
+    let best = -1, bd = 1e9, known = false;
+    // Three tries: a seam nobody can walk to over living ground is struck off, with all that lies around it.
+    for (let tries = 0; tries < (this.third ? 3 : 1); tries++) {
+      best = -1; bd = 1e9;
+      let reach = 1e9;
+      if (this.third) {
+        // The nearest seam sets how far anyone goes: when it is full, a neighbouring one will do, but not one across the map.
+        for (const i of this.vein(code)) {
+          if (w.node[i] !== code || vis[i] === 0) continue;
+          const near = dist(tx(i), ty(i), hx, hy);
+          if (near < reach && within(ring, tx(i), ty(i)) && !shut.some((k) => dist(tx(k), ty(k), tx(i), ty(i)) < 6) && this.edge(i)) reach = near;
+        }
+        known ||= reach < 1e9;
+        if (again && reach > TREK) reach = -1;
+        reach += ROAM;
+      }
+      for (const i of this.vein(code)) {
+        if (w.node[i] !== code || vis[i] === 0 || !within(ring, tx(i), ty(i))) continue;
+        const near = dist(tx(i), ty(i), hx, hy);
+        if (near >= bd || near > reach || (busy.get(i) ?? 0) >= limit) continue;
+        if (shut.length && shut.some((k) => dist(tx(k), ty(k), tx(i), ty(i)) < 6)) continue;
+        const d = near + (home ? rectDist(home, tx(i), ty(i)) * 0.7 : 0);
+        if (d < bd && this.edge(i)) { bd = d; best = i; }
+      }
+      if (!this.third || best < 0 || this.passable(u, best)) break;
+      shut.push(best);
+      best = -1; bd = 1e9;
     }
     if (o.res === "food" && (best < 0 || bd > 24)) {
       let farm: Building | undefined, fd = 1e9;
       for (const b of w.buildings) {
         if (b.owner !== u.owner || b.type !== "farm" || farmed.has(b.id)) continue;
-        const d = rectDist(b, u.x, u.y);
+        if (this.third && !within(ring, b.x + b.w / 2, b.y + b.h / 2)) continue;
+        const d = this.third ? rectDist(b, hx, hy) : rectDist(b, u.x, u.y);
         if (d < fd) { fd = d; farm = b; }
       }
-      if (farm) { o.farm = farm.id; return; }
+      if (farm) { o.farm = farm.id; return ""; }
     }
     o.tile = best;
-    if (best < 0) { u.order = { k: "idle" }; u.job = ""; }
+    if (best >= 0) return "";
+    u.order = { k: "idle" };
+    u.job = "";
+    const spot = o.nx >= 0 ? ` near ${o.nx},${o.ny}` : "";
+    return !known ? `no ${o.res} known on living ground` : shut.length ? `no safe way to the ${o.res}${spot}` : `every place at the ${o.res}${spot} is taken`;
+  }
+
+  /** Whether a villager can walk up to a tile without leaving living ground on the way. */
+  private passable(u: Unit, i: number): boolean {
+    const w = this.w, here = tileOf(u.x, u.y);
+    if (dist(u.x, u.y, tx(i), ty(i)) < 12) return true;
+    if (!blightStage(w.blight, w.tick)) return true;
+    const path = findPath(w, here, i, this.way(u), this.avoid(u.owner)), ring = ringAt(w.blight, w.tick), end = path[path.length - 1] ?? here;
+    if (dist(tx(end), ty(end), tx(i), ty(i)) > 2) return false;
+    // Someone out on dead land has to cross the rest of it; from there on the way must stay on the living side.
+    let inside = within(ring, u.x, u.y);
+    for (const k of path) {
+      const alive = within(ring, tx(k), ty(k));
+      if (inside && !alive) return false;
+      inside ||= alive;
+    }
+    return true;
   }
 
   /** A node can be worked only if some neighbour can be stood on. */
@@ -1709,11 +1793,14 @@ export class Sim {
       }
       return;
     }
-    if (o.tile < 0 || w.node[o.tile] !== N.fish) {
+    const ring = this.third && (w.tick + u.id) % 10 === 0 ? ringAt(w.blight, w.tick) : null;
+    if (o.tile < 0 || w.node[o.tile] !== N.fish || (ring && !within(ring, tx(o.tile), ty(o.tile)))) {
       if ((w.tick + u.id) % 10 !== 0) return;
       let best = -1, bd = 1e9;
       for (const i of this.vein(N.fish)) {
         if (w.node[i] !== N.fish || dist(tx(i), ty(i), u.x, u.y) >= bd || w.units.some((q) => q.order.k === "fish" && q.order.tile === i && q.id !== u.id)) continue;
+        // Fish under dead water and fish in another lake are no use to this boat.
+        if (ring && (!within(ring, tx(i), ty(i)) || !connected(w, tileOf(u.x, u.y), i, "boat"))) continue;
         const d = dist(tx(i), ty(i), u.x, u.y);
         if (d < bd) { bd = d; best = i; }
       }
@@ -1734,7 +1821,8 @@ export class Sim {
       return;
     }
     const got = this.go(u, tx(o.land), ty(o.land), 0.4);
-    if (!got) return;
+    // Standing still is not the same as having arrived: a boat nudged at its berth has no course for a moment.
+    if (this.third ? got !== 1 && !moored(u, o.land) : !got) return;
     const spots = spread(w, u.x, u.y, aboard.length, "foot", undefined, 5);
     const camp = spread(w, o.x, o.y, aboard.length, "foot");
     aboard.forEach((q, i) => {

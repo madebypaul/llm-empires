@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { HOUSES } from "../../agents/bots.ts";
 import { GAP_MS, MODELS, PAGE_CLAUDE, maxDecisions, modelById, type Effort, type ModelEntry } from "../../agents/catalog.ts";
-import { ENGINE, MAX_SEATS } from "../../engine/rules.ts";
+import { ENGINE, MAX_SEATS, RULES } from "../../engine/rules.ts";
 import type { MapKind } from "../../engine/types.ts";
 import type { SeatConfig } from "../../host/protocol.ts";
 import { PREVIEW, create, go, keep, roster, startLocal, type Roster } from "../arena.ts";
@@ -41,7 +41,7 @@ export function NewMatch() {
     const seats: (SeatConfig & { name?: string })[] = [...(play ? [{ kind: "human" as const, name: name.trim() || "Challenger" }] : []), ...Array.from({ length: friends }, (_, i) => ({ kind: "human" as const, name: `Friend ${i + 1}` })), ...slots.map((s) => ({ kind: "model" as const, model: s.model, effort: s.effort }))];
     if (!online) {
       const own = seats.map((s, i) => ({ name: s.kind === "human" ? s.name! : `${modelById((s as { model: string }).model)!.label}${slots.length > 1 ? ` ${i}` : ""}` })), rest = HOUSES.slice(0, MAX_SEATS - seats.length);
-      startLocal({ id: "local", createdAt: Date.now(), engine: ENGINE, seats: [...seats.map((s) => (s.kind === "human" ? { kind: "human" as const } : s)), ...rest.map((h) => ({ kind: "bot" as const, persona: h.persona }))], setup: { seed, map, timeLimit: minutes * 60, seats: [...own, ...rest.map((h) => ({ name: h.name }))] } });
+      startLocal({ id: "local", createdAt: Date.now(), engine: ENGINE, seats: [...seats.map((s) => (s.kind === "human" ? { kind: "human" as const } : s)), ...rest.map((h) => ({ kind: "bot" as const, persona: h.persona }))], setup: { rules: RULES, seed, map, timeLimit: minutes * 60, seats: [...own, ...rest.map((h) => ({ name: h.name }))] } });
       go("/local");
       return;
     }

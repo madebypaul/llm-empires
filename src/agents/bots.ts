@@ -107,6 +107,8 @@ export interface BotMemory {
   hired: number;
   /** Where the next home goes when the blight takes this one. */
   refuge: Spot | null; refugeAt: number;
+  /** Where villagers were turned away lately. A resource without a place has x -1. */
+  full?: { res: Res; x: number; y: number; at: number }[];
   talk: TalkMemory;
 }
 
@@ -148,6 +150,8 @@ export class Bot {
       doomed: !o.buildings.some((b) => HUBS.includes(b.type) && b.ready && o.ring.depth(b.x + 1, b.y + 1) >= LASTS(o)),
     };
     let intent = "", expect = "";
+    m.full = (m.full ?? []).filter((f) => o.seconds - f.at < 60);
+    for (const r of o.results) for (const [, res, x, y] of r.matchAll(/left idle, (?:every place at the|no safe way to the|no) (\w+)(?: near (\d+),(\d+))?/g)) m.full.push({ res: res as Res, x: x ? Number(x) : -1, y: y ? Number(y) : -1, at: o.seconds });
     if (o.me.homeless || !o.buildings.some((b) => HUBS.includes(b.type))) return this.refound(t);
 
     const flight = this.flee(t);
@@ -452,11 +456,13 @@ export class Bot {
       hands[r]++;
       t.busy.add(v.id);
     };
-    const idle = villagers.filter((v) => v.idle && !t.busy.has(v.id));
-    for (const v of idle.slice(0, 10)) send(v, RES.slice().sort((a, b) => gap(a) - gap(b))[0]);
+    // Whoever was turned away from the berries found no free field either, so food waits until one of them opens up.
+    const open = (r: Res) => (r === "food" && farms > 0 && !m.full?.some((f) => f.res === "food")) || !!this.vein(t, r);
+    const idle = villagers.filter((v) => v.idle && !t.busy.has(v.id)), jobs = RES.filter(open);
+    if (jobs.length) for (const v of idle.slice(0, 10)) send(v, jobs.sort((a, b) => gap(a) - gap(b))[0]);
     if (!idle.length && villagers.length > 5) {
       const order = RES.slice().sort((a, b) => gap(a) - gap(b)), poor = order[0], rich = order[4];
-      if (gap(poor) < -1.2 && gap(rich) > 0.8) {
+      if (jobs.includes(poor) && gap(poor) < -1.2 && gap(rich) > 0.8) {
         const move = villagers.filter((q) => q.job === rich && q.order === "gather" && !t.busy.has(q.id)).slice(0, gap(poor) < -4 ? 3 : 1);
         for (const v of move) { hands[rich]--; send(v, poor); }
         if (move.length) why.push(`${cap(poor)} is running behind, so ${move.length > 1 ? `${move.length} villagers move` : "one villager moves"} over from ${rich}.`);
@@ -487,8 +493,8 @@ export class Bot {
   /** The best place to dig for something: close to a storehouse, close to home, out of harm's way. */
   private vein(t: Turn, r: Res) {
     const rate = (n: Observation["nodes"][number]) => this.haul(t, n) * 1.4 + n.d * 0.35 + (this.exposed(t, n) ? 40 : 0) - Math.min(10, n.left / 250);
-    const { ring } = t.o, soon = ring.next && ring.next.starts < 90;
-    return t.o.nodes.filter((n) => n.res === r && n.left > 20 && ring.living(n.x, n.y) > 1 && (!soon || t.doomed || ring.depth(n.x, n.y) > 0)).sort((a, b) => rate(a) - rate(b))[0];
+    const { ring } = t.o, soon = ring.next && ring.next.starts < 90, full = (this.memory.full ?? []).filter((f) => f.res === r && f.x >= 0);
+    return t.o.nodes.filter((n) => n.res === r && !full.some((f) => d2(f, n) < 8) && n.left > 20 && ring.living(n.x, n.y) > 1 && (!soon || t.doomed || ring.depth(n.x, n.y) > 0)).sort((a, b) => rate(a) - rate(b))[0];
   }
 
   private shore(t: Turn): Spot | null {
