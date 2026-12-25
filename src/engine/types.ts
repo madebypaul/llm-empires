@@ -282,8 +282,10 @@ export interface DecisionRecord {
   intent: string;
   /** What it predicts will happen. */
   expect: string;
-  /** Its reasoning, as the model reported it. */
+  /** Its reasoning, in the words it chose for spectators. */
   thoughts: string;
+  /** The provider's summary of the model's private thinking, when there is one. */
+  thinking?: string;
   commands: Command[];
   notes?: string;
   tokensIn?: number;

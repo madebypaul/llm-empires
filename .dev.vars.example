@@ -1,0 +1,6 @@
+# Copy to .dev.vars for local development. In production use `wrangler secret put NAME`.
+# Both keys are optional: without them the arena runs house bots and people only.
+ANTHROPIC_API_KEY=
+OPENROUTER_API_KEY=
+# Lets anyone who can reach the dev server start model matches.
+OPEN_ARENA=yes
