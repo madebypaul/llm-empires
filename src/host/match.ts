@@ -64,6 +64,8 @@ export class MatchHost {
   private heard = 0;
   /** Seats played by somebody's own AI: when it last gave orders, and the report it last read. */
   private guests = new Map<number, { acted: number; seen: number; report: string }>();
+  /** Guest seats that a model of the arena's own plays for the visitor who sent it. */
+  readonly hired = new Map<number, string>();
 
   constructor(config: MatchConfig, hooks: HostHooks) {
     this.config = config;
@@ -97,6 +99,8 @@ export class MatchHost {
 
   private recall(d: DecisionRecord) {
     this.log.push(d);
+    // A newcomer starts afresh: what the house did before does not count against its moves.
+    if (d.by === "herald") this.last[d.player] = { tick: d.seen, results: [], intent: "", notes: "", calls: 0 };
     if (d.by) return;
     const l = this.last[d.player];
     l.tick = d.seen;
@@ -201,6 +205,13 @@ export class MatchHost {
     this.last[p] = { tick: this.tick, results: [], intent: "", notes: "", calls: 0 };
   }
 
+  /** Let one of the arena's own models take the seat over, for a visitor who brings none. */
+  hire(p: number, name: string, model: string) {
+    this.enter(p, name, modelById(model)?.label ?? model);
+    this.hired.set(p, model);
+    if (this.running) void this.play(p, model, "low");
+  }
+
   /** What a guest's AI reads. With `wait` it is held back until something happens or the time is up. */
   async look(p: number, wait = 0): Promise<string> {
     const c = this.calls[p], g = this.guests.get(p), alive = () => !this.over && this.sim.w.players[p].alive;
@@ -239,7 +250,7 @@ export class MatchHost {
   /** Advice from the person who seated a model. It goes on record, and the seat looks up at once. */
   counsel(p: number, said: string): boolean {
     const text = said.replace(/\s+/g, " ").trim().slice(0, COUNSEL_MAX);
-    if (!text || this.over || this.config.seats[p]?.kind !== "model" || !this.sim.w.players[p].alive) return false;
+    if (!text || this.over || (this.config.seats[p]?.kind !== "model" && !this.hired.has(p)) || !this.sim.w.players[p].alive) return false;
     this.submit(p, { by: "commander", seen: this.tick, latencyMs: 0, intent: "", expect: "", thoughts: "", commands: [{ do: "counsel", text }] });
     this.alert(p, 2);
     return true;
@@ -278,7 +289,7 @@ export class MatchHost {
     const ahead = this.last[p].calls - (this.tick / TPS) * (1000 / gap), allowed = Math.min(AHEAD, (minutes - this.tick / TPS / 60) * (60_000 / gap) * 0.25);
     const slow = gap * (ahead > 0 ? 1 + Math.min(1, ahead / AHEAD) : 1), t0 = Date.now() - spent;
     for (;;) {
-      const due = c.urgent === 2 ? 0 : c.urgent === 1 && ahead < allowed ? Math.min(ALERT_GAP_MS, slow) : slow;
+      const due = entry.free ? gap : c.urgent === 2 ? 0 : c.urgent === 1 && ahead < allowed ? Math.min(ALERT_GAP_MS, slow) : slow;
       const wait = Math.max(due - (Date.now() - t0), atLeast - (Date.now() - t0 - spent), 0);
       if (wait <= 0 || this.over || this.stopper.signal.aborted) break;
       let timer: ReturnType<typeof setTimeout> | undefined;
@@ -294,6 +305,7 @@ export class MatchHost {
     if (this.running || this.over) return;
     this.running = true;
     this.config.seats.forEach((s, p) => { if (s.kind === "model") void this.play(p, s.model, s.effort); });
+    this.hired.forEach((model, p) => void this.play(p, model, "low"));
   }
 
   stop() { this.stopper.abort(); this.calls.forEach((c) => c.wake?.()); }
@@ -312,6 +324,8 @@ export class MatchHost {
       return;
     }
     const ceiling = maxDecisions(this.config.setup.timeLimit / 60, entry);
+    // A battle may stand open for minutes before it begins. Nobody should spend moves on that.
+    while (entry.free && this.tick === 0 && !this.stopper.signal.aborted) await new Promise((r) => setTimeout(r, 250));
     while (!this.over && w.players[p].alive && l.calls < ceiling && !this.stopper.signal.aborted) {
       const seen = this.tick, t0 = Date.now();
       const text = render(observe(this.sim, p, l.tick, l.results));
@@ -334,6 +348,8 @@ export class MatchHost {
         l.notes = a.notes || l.notes;
         rejected = a.rejected;
         failures = 0;
+        const g = this.guests.get(p);
+        if (g) g.acted = this.tick;
       } catch (e) {
         if (this.stopper.signal.aborted) return;
         failures++;

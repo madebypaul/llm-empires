@@ -78,6 +78,8 @@ export interface MatchSummary {
   engine?: number;
   open?: boolean;
   startsAt?: number;
+  /** Seats that free models still hold. */
+  hired?: number[];
   auto?: boolean;
   /** When this was written, in wall clock milliseconds. */
   at?: number;

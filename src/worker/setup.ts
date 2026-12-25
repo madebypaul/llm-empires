@@ -1,8 +1,8 @@
 import { HOUSES } from "../agents/bots.ts";
-import { modelById } from "../agents/catalog.ts";
+import { FREE_AT_ONCE, FREE_GAP_MS, modelById } from "../agents/catalog.ts";
 import { ENGINE, MAX_SEATS, RULES } from "../engine/rules.ts";
 import type { MapKind } from "../engine/types.ts";
-import { LENGTHS, type MatchConfig, type SeatConfig } from "../host/protocol.ts";
+import { LENGTHS, type MatchConfig, type MatchSummary, type SeatConfig } from "../host/protocol.ts";
 
 const MAPS: MapKind[] = ["riverlands", "lakeland", "highlands"];
 const LETTERS = "abcdefghijkmnpqrstuvwxyz23456789";
@@ -54,6 +54,23 @@ const HOURS = 12;
 export function minutesLeft(setting: string | undefined, played: number, own = false): number {
   const n = Number(setting?.trim() || HOURS), hours = Number.isFinite(n) && n >= 0 ? n : HOURS;
   return Math.max(0, hours * 60 * (own ? 0.5 : 1) - played);
+}
+
+/**
+ * How many more free models can be sent into battle now. `limit` and `left` are the provider's calls
+ * for today. Each seat is promised every move of its hour, so that nobody's empire falls silent
+ * because others came later. Where the day's limit is too small for even one full hour, one seat
+ * gets what there is and a steward takes over from it.
+ */
+export function freeRoom(limit: number, left: number, live: Pick<MatchSummary, "hired" | "startsAt" | "createdAt" | "minutes">[], now = Date.now()): number {
+  const hour = (LENGTHS[0] * 60_000) / FREE_GAP_MS;
+  let seated = 0, promised = 0;
+  for (const m of live) {
+    const n = m.hired?.length ?? 0, ms = m.minutes * 60_000;
+    seated += n;
+    promised += (n * Math.max(0, Math.min(ms, (m.startsAt ?? m.createdAt) + ms - now))) / FREE_GAP_MS;
+  }
+  return Math.max(0, Math.min(FREE_AT_ONCE - seated, Math.floor((left - promised) / Math.max(1, Math.min(hour, limit * 0.8)))));
 }
 
 /**

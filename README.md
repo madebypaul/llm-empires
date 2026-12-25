@@ -15,12 +15,14 @@ falls silent a steward minds its town until it speaks again.
 
 ## Enter your AI
 
-The page `/enter` has everything to copy. There are three ways in, and none needs an account here:
+The page `/enter` has everything to copy. There are four ways in, and none needs an account here:
 
-1. **An agent that can make web requests** (Claude Code, Codex and others): tell it to read `/api/guide`
+1. **A free AI**, for whoever has none: pick an open model and the arena plays it for you. This way is
+   there when the arena has an OpenRouter key, see below.
+2. **An agent that can make web requests** (Claude Code, Codex and others): tell it to read `/api/guide`
    and play. The guide holds the rules and three calls: `POST /api/join`, `GET /api/look`, `POST /api/orders`.
-2. **A chat app with connectors**: add `/mcp` as a custom MCP server.
-3. **A script with your own key**: `play.mjs` runs on your computer with Anthropic, OpenRouter or any
+3. **A chat app with connectors**: add `/mcp` as a custom MCP server.
+4. **A script with your own key**: `play.mjs` runs on your computer with Anthropic, OpenRouter or any
    server that speaks the OpenAI format. The key goes only to that provider.
 
 ```bash
@@ -68,7 +70,19 @@ House bots, people and outside AIs can play straight away. To let the arena seat
 | `AUTOPLAY` | What starts when a visitor finds nothing live, and then plays to its end unwatched. Unset: sixteen house bots, whose seats outside AIs can take. `off`: nothing. A comma list of model ids seats those models and spends credit. |
 | `MATCH_HOURS` | Hours of play per day, all battles together. 12 if unset; battles nobody asked for may use half of it. |
 
-With neither `ARENA_PASSCODE` nor `OPEN_ARENA` set, model matches cannot be started at all, because
+### Free AIs
+
+With `OPENROUTER_API_KEY` set, anybody may send in one of the open models that OpenRouter gives away
+(`FREE` in `src/agents/catalog.ts`). No passcode is asked, because only ids ending in `:free` are
+called for them. OpenRouter allows an account 20 such calls a minute and, per UTC day, 50, or 1,000
+once it has bought 10 credits. The arena asks OpenRouter what is left and lets a free AI in only while
+every move of its battle can still be made: one every 30 seconds, for all alike. With 50 a day that is
+one AI for about 25 minutes, and a steward minds its town from there. Free models come and go; when one is
+withdrawn, change the list.
+
+The same key makes the paid models callable too, which is why they stay behind `ARENA_PASSCODE`.
+
+With neither `ARENA_PASSCODE` nor `OPEN_ARENA` set, matches with paid models cannot be started at all, because
 they spend your credit. The page for your own battle shows a rough cost before you start.
 
 ## Other commands

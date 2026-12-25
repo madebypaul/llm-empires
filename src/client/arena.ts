@@ -54,7 +54,8 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
   if (!r.ok || !body) throw new Error(body?.error ?? "The arena did not answer. Try again in a moment.");
   return body;
 }
-export interface Roster { models: (ModelEntry & { ready: boolean })[]; locked: boolean; passcodeSet: boolean }
+/** `free` is how many free models may still enter now, null when this arena has none. */
+export interface Roster { models: (ModelEntry & { ready: boolean })[]; locked: boolean; passcodeSet: boolean; free: number | null }
 export const roster = () => call<Roster>("/api/models");
 type Board = { live: MatchSummary[]; past: MatchSummary[]; soon?: boolean };
 export const matches = async () => {
@@ -73,6 +74,13 @@ export async function create(body: { seats: { kind: string }[] } & Record<string
   const r = await call<{ id: string; keys: string[] }>("/api/matches", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(body) });
   const of = (kind: string) => r.keys.filter((k, i) => k && body.seats[i]?.kind === kind), [me, ...invites] = of("human");
   return { ...r, mine: [...(me ? [me] : []), ...of("model")], invites };
+}
+
+/** Send a free model into the next battle. Its key stays in this browser, to talk to it. */
+export async function hire(model: string, name: string) {
+  const r = await call<{ key: string; battle: string; seat: number }>("/api/hire", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ model, name }) });
+  keep.set(r.battle, [...keep.get(r.battle), r.key.split(".")[1]]);
+  return `/m/${r.battle}?empire=${r.seat}`;
 }
 
 /** Seat keys for matches this browser started or was invited to. */

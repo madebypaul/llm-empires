@@ -1,14 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
-import { PAGE_CLAUDE, maxDecisions, modelById } from "../src/agents/catalog.ts";
+import { FREE, FREE_AT_ONCE, PAGE_CLAUDE, SeatError, maxDecisions, modelById } from "../src/agents/catalog.ts";
 import { LocalFeed, setSampler } from "../src/client/feeds.ts";
 import { MatchStore, type Feed } from "../src/client/store.ts";
 import { MAX_SEATS, TPS } from "../src/engine/rules.ts";
 import { hashWorld } from "../src/engine/sim.ts";
 import { packWorld, unpackWorld } from "../src/engine/snapshot.ts";
 import type { GameEvent } from "../src/engine/types.ts";
-import { MatchHost, SNAP_EVERY } from "../src/host/match.ts";
+import { MatchHost, SNAP_EVERY, STEWARD_AFTER } from "../src/host/match.ts";
 import type { HostSnapshot, MatchConfig, Wire } from "../src/host/protocol.ts";
-import { autoplay, build, holding, minutesLeft } from "../src/worker/setup.ts";
+import { autoplay, build, freeRoom, holding, minutesLeft } from "../src/worker/setup.ts";
 
 const bots: MatchConfig = {
   id: "h", createdAt: 0, seats: (["warden", "lancer", "steward", "corsair"] as const).map((persona) => ({ kind: "bot", persona })),
@@ -179,6 +179,68 @@ describe("a match in this tab", () => {
     expect(prompts[1]).toContain("Keep away from the river.");
     expect(feed.host.sim.w.events.slice(-2)).toMatchObject([{ type: "counsel", owner: 1 }, { type: "reply", owner: 1, data: { text: "I will." } }]);
     feed.dispose();
+  });
+});
+
+describe("a free model sent in by a visitor", () => {
+  const reply = JSON.stringify({ reasoning: "Food first.", intent: "feed the town", expect: "food", commands: [{ do: "gather", units: ["villager:3"], resource: "food" }], notes: "" });
+  const wake = async (h: MatchHost) => { for (let i = 0; i < 12; i++) { h.advanceTo(h.tick + 1); await wait(50); } };
+
+  it("spends no move before the bell, plays the seat, keeps its pace whatever happens, and survives a restart", async () => {
+    let calls = 0;
+    const driver = () => async () => { calls++; return { text: reply, thinking: "", tokensIn: 1, tokensOut: 1 }; };
+    const h = new MatchHost(build({ seats: [], seed: 5, map: "riverlands" })!, { send() {}, driver });
+    h.start();
+    h.hire(3, "House Free", FREE[0].id);
+    await wait(600);
+    expect(calls).toBe(0);
+    await wake(h);
+    expect(calls).toBe(1);
+    expect(h.sim.w.players[3]).toMatchObject({ name: "House Free", guest: FREE[0].label });
+    expect(h.log.find((d) => d.player === 3 && !d.by)).toMatchObject({ intent: "feed the town" });
+    // A letter and its commander's word both wait for the next move: no free model gets more moves than another.
+    h.submit(1, { seen: h.tick, latencyMs: 0, intent: "", expect: "", thoughts: "", commands: [{ do: "say", to: "House Free", text: "Peace?" }] });
+    expect(h.counsel(3, "Build walls.")).toBe(true);
+    await wake(h);
+    expect(calls).toBe(1);
+    h.stop();
+
+    const again = new MatchHost(h.config, { send() {}, driver });
+    again.restore(h.log, h.tick);
+    again.hired.set(3, FREE[0].id);
+    expect(hashWorld(again.sim.w)).toBe(hashWorld(h.sim.w));
+    again.start();
+    await wake(again);
+    again.stop();
+    expect(calls).toBe(2);
+  }, 20_000);
+
+  it("leaves the town to a steward when its moves run out", async () => {
+    let calls = 0;
+    const h = new MatchHost(build({ seats: [], seed: 5, map: "riverlands" })!, { send() {}, driver: () => async () => { calls++; throw new SeatError("Today's free moves are used up", true); } });
+    h.hire(3, "House Free", FREE[0].id);
+    h.start();
+    h.advanceTo(1);
+    await wait(400);
+    h.advanceTo(STEWARD_AFTER + 200, Infinity);
+    h.stop();
+    expect(calls).toBe(1);
+    expect(h.log.some((d) => d.player === 3 && d.by === "steward" && d.commands.length)).toBe(true);
+  }, 20_000);
+
+  it("is let in only while every move of its hour can still be paid from the day", () => {
+    const now = 1e12, battle = (hired: number, minutesGone = 0) => ({ hired: Array.from({ length: hired }, (_, i) => i), createdAt: now - minutesGone * 60_000, minutes: 60 });
+    expect(freeRoom(1000, 1000, [], now)).toBe(FREE_AT_ONCE);
+    expect(freeRoom(1000, 1000, [battle(4)], now)).toBe(4);
+    expect(freeRoom(1000, 520, [], now)).toBe(4);
+    // Half of a battle's moves are made; the other half are still promised to it.
+    expect(freeRoom(1000, 520, [battle(4, 30)], now)).toBe(2);
+    expect(freeRoom(1000, 100, [], now)).toBe(0);
+    // The smallest allowance is worth one seat for part of a battle, once a day.
+    expect(freeRoom(50, 50, [], now)).toBe(1);
+    expect(freeRoom(50, 50, [battle(1)], now)).toBe(0);
+    expect(freeRoom(50, 9, [], now)).toBe(0);
+    expect(freeRoom(0, 0, [], now)).toBe(0);
   });
 });
 

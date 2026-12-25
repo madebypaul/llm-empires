@@ -49,10 +49,11 @@ export function Ranks({ store, names, chosen, own, choose, details }: { store: M
 /** The little one needs to know about an empire at a glance, and the way to the rest. */
 function Card({ store, p, army, details }: { store: MatchStore; p: number; army: number; details: (p: number) => void }) {
   const w = store.world, pl = w.players[p], latest = store.log.findLast((d) => d.player === p && d.tick <= w.tick && !!d.intent), kind = store.config!.seats[p]?.kind, card = useRef<HTMLDivElement>(null);
-  useEffect(() => card.current?.scrollIntoView({ block: "nearest" }), []);
+  // In braces: newer browsers return a promise here, which React would take for a clean-up and call.
+  useEffect(() => { void card.current?.scrollIntoView({ block: "nearest" }); }, []);
   return (
     <div className="rank-card" ref={card}>
-      <p className="fine">{pl.guest ? `Somebody's own AI: ${pl.guest}` : kind === "bot" ? "House bot" : maker(store, p)}. {army === 0 ? "No soldiers" : army === 1 ? "One soldier" : `${army} soldiers`}.</p>
+      <p className="fine">{pl.guest ? `Played by ${pl.guest}` : kind === "bot" ? "House bot" : maker(store, p)}. {army === 0 ? "No soldiers" : army === 1 ? "One soldier" : `${army} soldiers`}.</p>
       {pl.alive && <div className="pair"><Level stat="health" value={pl.vitals.health} /><Level stat="happiness" value={pl.vitals.happiness} /></div>}
       {latest?.intent && <p>{stop(cap(latest.intent))}</p>}
       <button className="btn small" onClick={() => details(p)}>Ask why</button>

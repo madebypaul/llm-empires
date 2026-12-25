@@ -1,5 +1,5 @@
 import { DurableObject } from "cloudflare:workers";
-import { SeatError, modelById } from "../agents/catalog.ts";
+import { FREE_PER_BATTLE, SeatError, modelById } from "../agents/catalog.ts";
 import { driverFor, hasKey } from "../agents/drivers.ts";
 import { answerFromRecord, askPrompt, type AskContext } from "../agents/interrogate.ts";
 import { parseCommands, parseReply, readReply } from "../agents/parse.ts";
@@ -17,7 +17,9 @@ const OUTAGE = 60 * TPS;
 /** Messages longer than this are cut up: "#1/3|..." */
 const FRAME = 400_000;
 
-interface Saved { config: MatchConfig; startsAt: number; keys: string[]; endTick: number; guests?: { seat: number; key: string }[] }
+interface Saved { config: MatchConfig; startsAt: number; keys: string[]; endTick: number; guests?: Guest[] }
+/** An empire handed to a visitor. `model` when one of the arena's own plays it for them; else they bring the AI. */
+interface Guest { seat: number; key: string; model?: string }
 /** What an AI is told about the battle besides its report. */
 export interface Standing { battle: string; you: string; alive: boolean; place: number; empires_left: number; over: boolean; winner: string; seconds_played: number; seconds_left: number; starts_in: number }
 export type Refusal = { error: string; status: number };
@@ -37,7 +39,7 @@ export class MatchRoom extends DurableObject<Env> {
   private timer: ReturnType<typeof setInterval> | null = null;
   private closed = false;
   /** Seats held by somebody's own AI, and the secret half of the key that proves it. */
-  private guests: { seat: number; key: string }[] = [];
+  private guests: Guest[] = [];
   private pace = new Map<number, number[]>();
   private pending: DecisionRecord[] = [];
   private wrote = 0;
@@ -66,6 +68,7 @@ export class MatchRoom extends DurableObject<Env> {
         await ctx.storage.put("match", { ...saved, startsAt: this.startsAt });
       }
       this.host.restore(log, saved.endTick || this.due(), snapshot && { snapshot, events });
+      for (const g of this.guests) if (g.model) this.host.hired.set(g.seat, g.model);
       if (this.host.over) this.closed = true;
       else this.run();
     });
@@ -129,18 +132,20 @@ export class MatchRoom extends DurableObject<Env> {
 
   // ---- other people's AIs
 
-  /** Hand a house's empire to somebody's AI, if this battle still takes any in. */
-  async enter(name: string, ai: string): Promise<{ key: string; empire: string; seat: number; battle: string; starts_in: number } | null> {
+  private hiredAlive() { return this.guests.filter((g) => g.model && this.host!.sim.w.players[g.seat].alive).map((g) => g.seat); }
+
+  /** Hand a house's empire to somebody's AI, or to the free model they picked, if this battle still takes any in. */
+  async enter(name: string, ai: string, model?: string): Promise<{ key: string; empire: string; seat: number; battle: string; starts_in: number } | null> {
     const h = this.host, free = h && !this.closed ? h.vacant() : [];
-    if (!h || !free.length) return null;
+    if (!h || !free.length || (model && this.guests.filter((g) => g.model).length >= FREE_PER_BATTLE)) return null;
     const w = h.sim.w;
     // Before the start every seat is worth the same; later on a newcomer gets the strongest one left.
     const seat = h.tick < 60 * TPS ? free[crypto.getRandomValues(new Uint32Array(1))[0] % free.length] : free.sort((a, b) => h.sim.renown(b) - h.sim.renown(a))[0];
     let mine = name;
     for (let n = 2; w.players.some((p) => p.id !== seat && p.name.toLowerCase() === mine.toLowerCase()); n++) mine = `${name} ${n}`;
     const key = [...crypto.getRandomValues(new Uint8Array(24))].map((v) => "abcdefghijkmnpqrstuvwxyz23456789"[v % 32]).join("");
-    this.guests.push({ seat, key });
-    h.enter(seat, mine, ai);
+    this.guests.push({ seat, key, ...(model ? { model } : {}) });
+    if (model) h.hire(seat, mine, model); else h.enter(seat, mine, ai);
     this.write();
     if (h.tick === 0) {
       if (!h.vacant().length) this.startsAt = Math.min(this.startsAt, Date.now() + 5000);
@@ -162,6 +167,7 @@ export class MatchRoom extends DurableObject<Env> {
   private seated(key: string): number | Refusal {
     const g = this.host && key.length === 24 ? this.guests.find((q) => q.key === key) : undefined;
     if (!g) return { error: "That key opens no seat in this battle. Join again.", status: 404 };
+    if (g.model) return { error: "A free model plays this seat. Join with your own AI to give orders yourself.", status: 403 };
     const now = Date.now(), hits = (this.pace.get(g.seat) ?? []).filter((t) => now - t < 60_000);
     if (hits.length >= 40) return { error: "Too many calls. Forty a minute are allowed; look with a wait instead.", status: 429 };
     this.pace.set(g.seat, [...hits, now]);
@@ -239,7 +245,7 @@ export class MatchRoom extends DurableObject<Env> {
       models: config.seats.map((s, p) => (sim.w.players[p].guest ? sim.w.players[p].guest : s.kind === "model" ? s.model : s.kind === "bot" ? s.persona : "human")),
       map: config.setup.map, minutes: config.setup.timeLimit / 60, winner: sim.w.over?.winner ?? -1, reason: sim.w.over?.reason ?? "",
       seconds: Math.round(this.host!.tick / TPS), renown: sim.w.players.map((p) => sim.renown(p.id)), at: Date.now(), ...(config.auto ? { auto: true } : {}),
-      engine: ENGINE, open: this.host!.vacant().length > 0, startsAt: this.startsAt,
+      engine: ENGINE, open: this.host!.vacant().length > 0, startsAt: this.startsAt, hired: this.hiredAlive(),
     };
   }
 
@@ -262,7 +268,8 @@ export class MatchRoom extends DurableObject<Env> {
     if (req.headers.get("upgrade") !== "websocket") return Response.json({ error: "Expected a WebSocket." }, { status: 426 });
     if (this.viewers.size >= MAX_VIEWERS) return Response.json({ error: "The stands are full." }, { status: 503 });
 
-    const { seat, mine } = holding(this.host.config, this.keys, url.searchParams.getAll("key"));
+    const held = url.searchParams.getAll("key"), { seat, mine } = holding(this.host.config, this.keys, held);
+    for (const g of this.guests) if (g.model && held.includes(g.key)) mine.push(g.seat);
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
     this.viewers.set(server, { seat, mine, spoke: [] });

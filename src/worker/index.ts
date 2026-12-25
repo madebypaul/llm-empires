@@ -1,6 +1,6 @@
 import { MODELS, hasKeyFor } from "./models.ts";
-import { modelById } from "../agents/catalog.ts";
-import type { AskBody } from "../host/protocol.ts";
+import { FREE_PER_BATTLE, freeById, houseOf, modelById } from "../agents/catalog.ts";
+import { LENGTHS, type AskBody } from "../host/protocol.ts";
 import type { Env } from "./env.ts";
 import { type Doors, type Seat, guide } from "./agents.ts";
 import { mcp } from "./mcp.ts";
@@ -52,7 +52,18 @@ export default {
       return json({
         models: MODELS.map((m) => ({ ...m, ready: hasKeyFor(m, env) })),
         locked: !openToAll(env), passcodeSet: !!env.ARENA_PASSCODE,
+        // How many free models may still enter; null when the arena has no key for them.
+        free: await lobby.freeSeats(),
       });
+    }
+
+    // A visitor without an AI sends one of the free models into battle.
+    if (path[1] === "hire" && req.method === "POST") {
+      if (!sameSite(req, url)) return fail(403, "Free AIs can only be sent from this site.");
+      const body = await readBody(req), m = freeById(body?.model);
+      if (!body || !m) return fail(400, "Pick one of the free AIs.");
+      const name = plainName(body.name), seat = (await lobby.enlist(ip, name.length < 2 ? houseOf(m) : name, m.label, "", m.id)) as Omit<Seat, "watch"> | Refusal;
+      return "error" in seat ? fail(seat.status, seat.error) : json(seat, 201);
     }
 
     if (path[1] === "matches" && path.length === 2) {
@@ -60,8 +71,12 @@ export default {
       if (req.method === "POST") {
         if (!sameSite(req, url)) return fail(403, "Matches can only be started from this site.");
         const body = (await req.json().catch(() => null)) as CreateBody | null;
-        const made = body && build(body);
+        // Free models take over a house's seat once the battle stands, the same way as from the front door.
+        const asked = Array.isArray(body?.seats) ? (body.seats as { model?: unknown }[]) : [], hires = asked.map((s) => freeById(s?.model)), n = hires.filter(Boolean).length;
+        const made = body && build(n ? { ...body, seats: asked.filter((_, i) => !hires[i]) } : body);
         if (!made) return fail(400, "That match setup is not valid.");
+        if (n > FREE_PER_BATTLE) return fail(400, `At most ${FREE_PER_BATTLE} free AIs fit in one battle.`);
+        if (n && made.setup.timeLimit > LENGTHS[0] * 60) return fail(400, "Free AIs play battles of one hour only.");
         if (made.seats.some((s) => s.kind === "model")) {
           const missing = made.seats.find((s) => s.kind === "model" && !hasKeyFor(modelById(s.model)!, env));
           if (missing) return fail(400, "One of those models has no API key configured on this server.");
@@ -69,10 +84,13 @@ export default {
             return fail(403, env.ARENA_PASSCODE ? "Model matches need the arena passcode." : "Model matches are locked until the owner sets ARENA_PASSCODE.");
           }
         }
-        const refused = await lobby.admit(ip, made.setup.timeLimit / 60);
+        const refused = (n ? await lobby.admitFree(ip, n) : null) ?? (await lobby.admit(ip, made.setup.timeLimit / 60));
         if (refused) return fail(429, refused);
-        const keys = await env.MATCH.get(env.MATCH.idFromName(made.id)).open(made);
-        return json({ id: made.id, keys }, 201);
+        const field = env.MATCH.get(env.MATCH.idFromName(made.id)), opened = await field.open(made, n ? 6000 : undefined);
+        // One key per seat asked for, in the order they were asked for, then "" for every house.
+        const keys: string[] = [];
+        for (const m of hires) keys.push(m ? ((await field.enter(houseOf(m), m.label, m.id))?.key.split(".")[1] ?? "") : opened.shift()!);
+        return json({ id: made.id, keys: [...keys, ...opened] }, 201);
       }
     }
 

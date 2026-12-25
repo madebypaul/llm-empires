@@ -11,6 +11,8 @@ export interface ModelEntry {
   outPrice: number;
   /** Usual time between two decisions, when it differs from GAP_MS. */
   gapMs?: number;
+  /** Costs nothing to call. Anybody may send it into battle, within what the provider gives away in a day. */
+  free?: boolean;
 }
 
 export const MODELS: ModelEntry[] = [
@@ -29,6 +31,24 @@ export const MODELS: ModelEntry[] = [
   { id: "z-ai/glm-5.4", label: "GLM 5.4", maker: "Z.ai", via: "openrouter", inPrice: 1.4, outPrice: 4.4 },
 ];
 
+/** Time between two moves of a free model: always this, whatever happens, so that no seat gets more moves than another. */
+export const FREE_GAP_MS = 30_000;
+/**
+ * Open models that cost nothing, for people who bring none of their own. Their ids end in ":free";
+ * the plain id is the same model at a price, and must never stand here.
+ */
+export const FREE: ModelEntry[] = [
+  { id: "z-ai/glm-5.3:free", label: "GLM 5.3", maker: "Z.ai" },
+  { id: "nvidia/nemotron-3-ultra-550b-a55b:free", label: "Nemotron 3 Ultra", maker: "NVIDIA" },
+  { id: "nvidia/nemotron-3.5-lightning:free", label: "Nemotron 3.5 Lightning", maker: "NVIDIA" },
+  { id: "google/gemma-4-26b-a4b-it:free", label: "Gemma 4 26B", maker: "Google" },
+].map((m) => ({ ...m, via: "openrouter", inPrice: 0, outPrice: 0, gapMs: FREE_GAP_MS, free: true }));
+/** What a free model calls its empire when nobody named it. */
+export const houseOf = (m: ModelEntry) => `House ${m.label.split(" ")[0]}`;
+export const freeById = (id: unknown) => FREE.find((m) => m.id === id);
+/** Free models in one battle, and in all battles at once. The second keeps clear of the provider's 20 calls a minute. */
+export const FREE_PER_BATTLE = 4, FREE_AT_ONCE = 8;
+
 /**
  * Claude, called by the page itself through the viewer's own account, where the page is hosted
  * somewhere that offers it. The host picks the exact model, so the seat claims no version. It
@@ -36,7 +56,7 @@ export const MODELS: ModelEntry[] = [
  */
 export const PAGE_CLAUDE: ModelEntry = { id: "claude", label: "Claude", maker: "Anthropic", via: "page", inPrice: 0, outPrice: 0, gapMs: 30_000 };
 
-export const modelById = (id: string) => [...MODELS, PAGE_CLAUDE].find((m) => m.id === id);
+export const modelById = (id: string) => [...MODELS, ...FREE, PAGE_CLAUDE].find((m) => m.id === id);
 
 export type Effort = "low" | "medium" | "high";
 

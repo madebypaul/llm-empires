@@ -7,7 +7,7 @@ import { at } from "./words.tsx";
 /** Talk to your own model while it plays. It hears you, answers, and then makes up its own mind. */
 export function Counsel({ store, names }: { store: MatchStore; names: string[] }) {
   useMatch(store);
-  const mine = store.mine.filter((p) => p !== store.seat && store.config!.seats[p].kind === "model" && store.head.w.players[p].alive);
+  const mine = store.mine.filter((p) => p !== store.seat && store.head.w.players[p].alive);
   const [open, setOpen] = useState(false), [who, setWho] = useState(-1), [text, setText] = useState(""), box = useRef<HTMLOListElement>(null), field = useRef<HTMLInputElement>(null);
   const p = mine.includes(who) ? who : mine[0], events = store.head.w.events;
   const talk = p === undefined ? [] : events.filter((e) => e.owner === p && (e.type === "counsel" || e.type === "reply")).slice(-12);

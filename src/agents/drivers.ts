@@ -73,6 +73,9 @@ function openrouter(m: ModelEntry, keys: Keys): Driver {
     }
     if (!res.ok) {
       await res.body?.cancel();
+      // A free model has a limit by the minute and one by the day. Only the second is worth giving up over.
+      if (m.free && res.status === 429 && Number(res.headers.get("x-ratelimit-reset")) - Date.now() > 5 * 60_000) throw new SeatError("Today's free moves are used up", true);
+      if (m.free && res.status === 404) throw new SeatError("This free model is not offered right now", true);
       throw new SeatError(res.status === 401 ? "The OpenRouter key was rejected" : res.status === 429 ? "Rate limited by OpenRouter" : `OpenRouter returned an error (${res.status})`);
     }
     const j = (await res.json()) as ChatReply;

@@ -1,7 +1,7 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
-import { MODELS, modelById } from "../src/agents/catalog.ts";
+import { FREE, MODELS, modelById } from "../src/agents/catalog.ts";
 import { driverFor } from "../src/agents/drivers.ts";
 import { answerFromRecord, askPrompt } from "../src/agents/interrogate.ts";
 import { observe, render } from "../src/agents/observe.ts";
@@ -43,7 +43,7 @@ describe("what a player can see", () => {
 });
 
 // ---------------------------------------------------------------- mock providers
-let server: Server, base = "", asked: { path: string; auth: string; body: any }[] = [], mode: "ok" | "reply" | "refuse" | "down" = "ok";
+let server: Server, base = "", asked: { path: string; auth: string; body: any }[] = [], mode: "ok" | "reply" | "refuse" | "down" | "spent" | "busy" = "ok";
 beforeAll(async () => {
   server = createServer((req, res) => {
     let raw = "";
@@ -51,6 +51,7 @@ beforeAll(async () => {
       const body = JSON.parse(raw);
       asked.push({ path: req.url!, auth: String(req.headers["x-api-key"] ?? req.headers.authorization), body });
       if (mode === "down") { res.writeHead(400, { "content-type": "application/json" }); return res.end(JSON.stringify({ type: "error", error: { type: "invalid_request_error", message: "secret detail sk-123" } })); }
+      if (mode === "spent" || mode === "busy") { res.writeHead(429, { "x-ratelimit-reset": String(Date.now() + (mode === "spent" ? 9 * 3_600_000 : 20_000)) }); return res.end("{}"); }
       if (!req.url!.includes("/messages")) {
         res.writeHead(200, { "content-type": "application/json" });
         return res.end(JSON.stringify({ choices: [{ message: { content: answer }, finish_reason: "stop" }], usage: { prompt_tokens: 7, completion_tokens: 9 } }));
@@ -101,7 +102,24 @@ describe("providers", () => {
     for (const id of ["claude-opus-5-6", "openai/gpt-6.3-astra"]) await expect(ask(id)).rejects.toThrow(/^(?!.*(secret|sk-)).*$/);
     mode = "ok";
   });
-  it("lists no model twice", () => { expect(new Set(MODELS.map((m) => m.id)).size).toBe(MODELS.length); });
+  it("lists no model twice", () => { expect(new Set([...MODELS, ...FREE].map((m) => m.id)).size).toBe(MODELS.length + FREE.length); });
+  it("asks for the free variant of every free model, by its full name and with no paid one to fall back on", async () => {
+    mode = "ok";
+    for (const m of FREE) {
+      asked = [];
+      await ask(m.id);
+      expect(asked[0].body.model).toMatch(/^[a-z0-9-]+\/[a-z0-9.-]+:free$/);
+      expect(asked[0].body).not.toHaveProperty("models");
+      expect([m.inPrice, m.outPrice, m.gapMs]).toEqual([0, 0, 30_000]);
+    }
+  });
+  it("gives a free model up when its day is spent, but not when it is only busy", async () => {
+    mode = "spent";
+    await expect(ask(FREE[0].id)).rejects.toMatchObject({ final: true, message: expect.stringContaining("used up") });
+    mode = "busy";
+    await expect(ask(FREE[0].id)).rejects.toMatchObject({ final: false });
+    mode = "ok";
+  });
 });
 
 describe("a match with a model in it", () => {
