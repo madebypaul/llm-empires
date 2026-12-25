@@ -14,10 +14,12 @@ export interface Env {
   /** Questions spectators may put to models per day, across the site. */
   DAILY_QUESTIONS?: string;
   /**
-   * What the arena plays when nobody has started a match: unset or "bots" for house bots, "off" for
-   * nothing, or a comma list of model ids, which spends credit around the clock.
+   * What starts when a visitor finds nothing live: unset or "bots" for house bots, "off" for
+   * nothing, or a comma list of model ids, which spends credit. It then plays to its end unwatched.
    */
   AUTOPLAY?: string;
+  /** Hours of play per day, all matches together, so that visitors cannot use up the account. 12 if unset. */
+  MATCH_HOURS?: string;
   /** Override endpoints, used by the tests. */
   ANTHROPIC_BASE_URL?: string;
   OPENROUTER_BASE_URL?: string;

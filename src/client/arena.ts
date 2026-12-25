@@ -56,7 +56,14 @@ async function call<T>(path: string, init?: RequestInit): Promise<T> {
 }
 export interface Roster { models: (ModelEntry & { ready: boolean })[]; locked: boolean; passcodeSet: boolean }
 export const roster = () => call<Roster>("/api/models");
-export const matches = () => call<{ live: MatchSummary[]; past: MatchSummary[] }>("/api/matches");
+type Board = { live: MatchSummary[]; past: MatchSummary[]; soon?: boolean };
+export const matches = async () => {
+  const b = await call<Board>("/api/matches");
+  if (!b.soon) return b;
+  // Nothing was live, so the arena is starting a match for this visit.
+  await new Promise((r) => setTimeout(r, 1500));
+  return call<Board>("/api/matches");
+};
 /**
  * Start a match on the server. `keys` holds one key per seat, in seat order, empty for house bots.
  * `mine` are the ones this browser uses: the first human seat and every model seat, to counsel them.

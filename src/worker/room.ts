@@ -131,6 +131,13 @@ export class MatchRoom extends DurableObject<Env> {
     const saved = await this.ctx.storage.get<Saved>("match");
     if (saved) await this.ctx.storage.put("match", { ...saved, endTick: this.host!.tick });
     await this.lobby().report(this.summary());
+    // Whoever watched has the whole match by now. Open sockets would keep this object awake, and billed, for nothing.
+    setTimeout(() => { for (const ws of [...this.viewers.keys()]) this.dismiss(ws); }, 10_000);
+  }
+
+  private dismiss(ws: WebSocket) {
+    this.viewers.delete(ws);
+    try { ws.close(1000, "The match is over"); } catch { /* already gone */ }
   }
 
   /** Make room: called by the lobby once a finished match is old. */
@@ -180,6 +187,7 @@ export class MatchRoom extends DurableObject<Env> {
     server.addEventListener("error", leave);
     const hello = JSON.stringify(this.host.hello(seat, mine, Math.max(0, Math.floor(Number(url.searchParams.get("have")) || 0)))), n = Math.ceil(hello.length / FRAME);
     if (n === 1) server.send(hello); else for (let i = 0; i < n; i++) server.send(`#${i + 1}/${n}|${hello.slice(i * FRAME, (i + 1) * FRAME)}`);
+    if (this.closed) this.dismiss(server);
     return new Response(null, { status: 101, webSocket: client });
   }
 

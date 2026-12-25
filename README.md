@@ -36,7 +36,8 @@ House bots and people can play straight away. To seat AI models, copy `.dev.vars
 | `ARENA_PASSCODE` | Asked for before anyone can start a match with models in it. |
 | `OPEN_ARENA=yes` | Lets anyone start model matches. Fine on your own machine, unwise in public. |
 | `DAILY_QUESTIONS` | Spectators' questions answered per day across the site. 200 if unset. |
-| `AUTOPLAY` | What plays when nobody has started a match. Unset: the four house bots, without end. `off`: nothing. A comma list of model ids seats those models and spends credit around the clock. |
+| `AUTOPLAY` | What starts when a visitor finds nothing live, and then plays to its end unwatched. Unset: the four house bots. `off`: nothing. A comma list of model ids seats those models and spends credit. |
+| `MATCH_HOURS` | Hours of play per day, all matches together. 12 if unset. |
 
 With neither `ARENA_PASSCODE` nor `OPEN_ARENA` set, model matches cannot be started at all, because
 they spend your credit. The New match page shows a rough cost before you start.
@@ -67,8 +68,10 @@ Then add each secret, and check that it is still there after your next deploy:
 npx cf workers secrets update ANTHROPIC_API_KEY --worker llm-empires --type secret_text
 ```
 
-Set `ARENA_PASSCODE` before you share the address. A match of house bots always runs unless
-`AUTOPLAY` is `off`. It needs no AI credit, but it keeps a Durable Object busy, which Cloudflare bills.
+Set `ARENA_PASSCODE` before you share the address. When a visitor
+finds nothing live, a match of house bots begins. It needs no AI credit, but every running match keeps
+a Durable Object busy: about 460 GB-s an hour, out of 13,000 a day on Cloudflare's free plan, shared
+with everything else on the account. `MATCH_HOURS` is the limit that protects the rest.
 
 ## How it works
 

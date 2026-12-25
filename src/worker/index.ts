@@ -27,7 +27,7 @@ export default {
     }
 
     if (path[1] === "matches" && path.length === 2) {
-      if (req.method === "GET") return json(await lobby.list());
+      if (req.method === "GET") return json(await lobby.visit());
       if (req.method === "POST") {
         if (!sameSite(req, url)) return fail(403, "Matches can only be started from this site.");
         const body = (await req.json().catch(() => null)) as CreateBody | null;
@@ -40,7 +40,7 @@ export default {
             return fail(403, env.ARENA_PASSCODE ? "Model matches need the arena passcode." : "Model matches are locked until the owner sets ARENA_PASSCODE.");
           }
         }
-        const refused = await lobby.admit(ip);
+        const refused = await lobby.admit(ip, made.setup.timeLimit / 60);
         if (refused) return fail(429, refused);
         const keys = await env.MATCH.get(env.MATCH.idFromName(made.id)).open(made);
         return json({ id: made.id, keys }, 201);

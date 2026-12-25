@@ -8,7 +8,7 @@ import { packWorld, unpackWorld } from "../src/engine/snapshot.ts";
 import type { GameEvent } from "../src/engine/types.ts";
 import { MatchHost, SNAP_EVERY } from "../src/host/match.ts";
 import type { HostSnapshot, MatchConfig, Wire } from "../src/host/protocol.ts";
-import { autoplay, build, holding } from "../src/worker/setup.ts";
+import { autoplay, build, holding, minutesLeft } from "../src/worker/setup.ts";
 
 const bots: MatchConfig = {
   id: "h", createdAt: 0, seats: (["warden", "lancer", "steward", "corsair"] as const).map((persona) => ({ kind: "bot", persona })),
@@ -180,13 +180,23 @@ describe("the arena server's rules", () => {
     expect(holding(c, keys, ["opus"])).toEqual({ seat: -1, mine: [1] });
   });
 
-  it("keeps a match of house bots going by itself unless told otherwise", () => {
+  it("seats house bots in its own match unless told otherwise", () => {
     const kinds = (s: string | undefined, usable = true) => { const b = autoplay(s, () => usable); return b && build(b)!.seats.map((q) => (q.kind === "model" ? q.model : q.kind)); };
     expect(kinds(undefined)).toEqual(["bot", "bot", "bot", "bot"]);
     expect(kinds("bots")).toEqual(["bot", "bot", "bot", "bot"]);
     expect(kinds("off")).toBeNull();
     expect(kinds("claude-opus-5-6")).toEqual(["claude-opus-5-6", "bot", "bot", "bot"]);
     expect(kinds("claude-opus-5-6", false)).toEqual(["bot", "bot", "bot", "bot"]);
+  });
+
+  it("limits the hours played in a day and keeps some for visitors", () => {
+    expect(minutesLeft(undefined, 0)).toBe(720);
+    expect(minutesLeft(undefined, 0, true)).toBe(540);
+    expect(minutesLeft("2", 60)).toBe(60);
+    expect(minutesLeft("2", 60, true)).toBe(30);
+    expect(minutesLeft("0", 0)).toBe(0);
+    expect(minutesLeft("lots", 700)).toBe(20);
+    expect(minutesLeft(undefined, 900)).toBe(0);
   });
 
   it("caps a seat's decisions by the length of the match", () => {

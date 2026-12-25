@@ -43,8 +43,17 @@ export function holding(config: MatchConfig, keys: string[], held: string[]): { 
   return { seat: at.find((i) => config.seats[i].kind === "human") ?? -1, mine: at.filter((i) => config.seats[i].kind === "model") };
 }
 
+/** Hours of play per day, all matches together. Twelve fit the free allowance and leave a third of it for the owner's other Workers. */
+const HOURS = 12;
+
+/** Minutes of play still to be given out today. The arena's own matches leave a quarter of the day to visitors. */
+export function minutesLeft(setting: string | undefined, played: number, own = false): number {
+  const n = Number(setting?.trim() || HOURS), hours = Number.isFinite(n) && n >= 0 ? n : HOURS;
+  return Math.max(0, hours * 60 * (own ? 0.75 : 1) - played);
+}
+
 /**
- * The match the arena runs by itself when nobody has started one. AUTOPLAY unset or "bots" seats
+ * The match the arena runs by itself when a visitor finds nothing live. AUTOPLAY unset or "bots" seats
  * the four house bots; a comma list of model ids seats those that have a key, and spends credit.
  */
 export function autoplay(setting: string | undefined, usable: (model: string) => boolean): CreateBody | null {
