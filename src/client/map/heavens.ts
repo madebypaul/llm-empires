@@ -68,7 +68,8 @@ export class Heavens {
     this.sun.color.copy(shared.uSunCol.value);
     const a = mixc(mixc([0.30, 0.41, 0.62], [0.34, 0.36, 0.50], g), [0.075, 0.105, 0.215], night), b = mixc([0.185, 0.155, 0.10], [0.034, 0.042, 0.066], night);
     const f = 1 + wet * 0.22; this.fill.color.setRGB(a[0] * f, a[1] * f, a[2] * f); this.fill.groundColor.setRGB(b[0], b[1], b[2]);
-    this.exposure = 0.88 + night * 0.70 + g * (1 - night) * 0.08 + wet * (1 - night) * 0.42 + (1 - smooth(0.02, 0.09, p)) * (p < 0.5 ? 0.45 : 0);
+    // The eye opens up in the minutes when the sun is gone and the moon has not risen, or the reverse.
+    this.exposure = 0.88 + night * 0.70 + g * (1 - night) * 0.08 + wet * (1 - night) * 0.42 + (p < 0.5 ? 1 - smooth(0.02, 0.09, p) : smooth(0.91, 0.97, p)) * 0.45 + smooth(0.45, 0.505, p) * (1 - smooth(0.55, 0.63, p)) * 0.6;
   }
 
   /** Aim one crisp shadow map at what the camera looks at, moved in whole texels so edges stay still. */

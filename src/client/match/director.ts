@@ -1,5 +1,5 @@
 import { SIZE, TPS } from "../../engine/rules.ts";
-import type { World } from "../../engine/types.ts";
+import type { GameEvent, World } from "../../engine/types.ts";
 import { companies, seat } from "../map/renderer.ts";
 
 /** One framing: where to look and how many tiles of land fill the height of the view. */
@@ -7,6 +7,11 @@ export interface Shot { key: string; x: number; y: number; tiles: number; tight:
 
 const WIDE: Shot = { key: "wide", x: SIZE / 2, y: SIZE / 2 + 6, tiles: SIZE * 0.94, tight: false };
 const DULL = new Set(["begin", "dusk", "dawn", "pact_over", "meanwhile"]);
+/** Words and deals happen nowhere in particular, so the view goes to the home of whoever acted. */
+const AT_HOME = new Set(["say", "path", "offer", "declined", "pact", "pact_broken", "trade", "tribute", "counsel", "reply", "research", "unrest", "settlers", "hunger"]);
+
+/** Where an event is best watched. */
+export const scene = (w: World, e: GameEvent): { x: number; y: number } => (AT_HOME.has(e.type) && w.players[e.owner] && seat(w, e.owner)) || e;
 
 /**
  * Where the eye should be: the largest fight, else the last thing worth seeing, else a slow round
@@ -21,7 +26,9 @@ export function direct(w: World): Shot {
   }
   for (let i = w.events.length - 1; i >= 0 && w.tick - w.events[i].tick < 14 * TPS; i--) {
     const e = w.events[i];
-    if (e.weight >= 2 && !DULL.has(e.type)) return { key: `event${e.id}`, x: e.x, y: e.y, tiles: 21, tight: false };
+    if (e.weight < 2 || DULL.has(e.type)) continue;
+    const at = scene(w, e);
+    return { key: `event${e.id}`, x: at.x, y: at.y, tiles: 21, tight: false };
   }
   const alive = w.players.filter((p) => p.alive), n = Math.floor(w.tick / (22 * TPS));
   if (!alive.length || n % (alive.length * 2 + 1) === alive.length * 2) return WIDE;

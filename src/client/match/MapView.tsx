@@ -4,7 +4,7 @@ import type { GameEvent } from "../../engine/types.ts";
 import { Renderer, type Camera, type Scene } from "../map/renderer.ts";
 import { settings } from "../settings.ts";
 import type { MatchStore } from "../store.ts";
-import { direct, type Shot } from "./director.ts";
+import { direct, scene, type Shot } from "./director.ts";
 
 export interface MapHandle {
   cam: Camera;
@@ -62,7 +62,7 @@ export function MapView({ store, handle, follow, onFree, eyes, mark, extra, onPo
     };
 
     const direction = (now: number) => {
-      const m = live.current.mark, want: Shot = m ? { key: `mark${m.id}`, x: m.x, y: m.y, tiles: 18, tight: true } : direct(store.world);
+      const m = live.current.mark, want: Shot = m ? { key: `mark${m.id}`, x: scene(store.world, m).x, y: scene(store.world, m).y, tiles: 18, tight: true } : direct(store.world);
       // Hold each framing long enough to be read; only a fight may cut in early.
       if (!shot || want.key === shot.key) { if (!shot) since = now; shot = want; } else if (now - since > (want.tight && !shot.tight ? 2500 : 9000) || m) { shot = want; since = now; }
       goal.z = r.height / shot.tiles; goal.x = shot.x; goal.y = shot.y;

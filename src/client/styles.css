@@ -86,7 +86,7 @@ option, optgroup { background: #2b2030; color: var(--ink); }
 .date span::first-letter { text-transform: capitalize; }
 .tools { grid-area: tools; position: relative; display: flex; justify-content: flex-end; align-items: center; gap: 7px; }
 .tools .btn { margin-right: auto; }
-.pop { position: absolute; z-index: 5; right: 0; top: 48px; width: 292px; padding: 15px; background: rgba(20, 13, 26, .92); border-radius: 16px; display: grid; gap: 11px; text-shadow: none; animation: rise .16s ease-out; }
+.pop { position: absolute; z-index: 5; right: 0; top: 48px; width: 292px; padding: 15px; background: rgba(24, 16, 30, .97); border-radius: 16px; display: grid; gap: 11px; text-shadow: none; animation: rise .16s ease-out; }
 .pop h3 { font: 400 22px/1 var(--display); }
 .pop [role="radiogroup"] { display: grid; gap: 4px; }
 .pop [role="radio"] { padding: 8px 12px 9px; border-radius: 12px; }
