@@ -1,6 +1,6 @@
 import * as THREE from "three";
 import { SIZE } from "../../engine/rules.ts";
-import { COVER_UV, LAND_UV, landTextures, patch, shared, COMMON } from "./glsl.ts";
+import { COVER_UV, LAND_UV, TURF, landTextures, patch, shared, COMMON } from "./glsl.ts";
 import { GRID, RES, RIM, SPAN, makeNoise, type Land } from "./land.ts";
 
 const CHUNK = 10;
@@ -9,7 +9,7 @@ const CHUNK = 10;
 export class Ground {
   readonly group = new THREE.Group();
   private chunks: { mesh: THREE.Mesh; x: number; z: number; lods: THREE.BufferGeometry[] }[] = [];
-  private tex: ReturnType<typeof landTextures>;
+  readonly tex: ReturnType<typeof landTextures>;
   readonly water: THREE.Mesh;
   private mats: THREE.Material[] = [];
 
@@ -73,6 +73,7 @@ export class Ground {
       vNormal: "objectNormal = vec3(0.0, 1.0, 0.0);",
       fPars: /* glsl */ `
         uniform sampler2D uSurface, uCover;
+        ${TURF}
         vec3 gN; float gOpen, gWet, gRock;
         vec2 slopes(vec2 p) { return texture2D(uNoise, p).gb - 0.5; }`,
       fColor: /* glsl */ `
@@ -88,13 +89,8 @@ export class Ground {
         float slope = 1.0 - base.y, y = vWp.y;
         gRock = smoothstep(0.17, 0.4, slope + (nC - 0.5) * 0.24 + (nB - 0.5) * 0.16) * smoothstep(0.12, 0.5, y);
         // Turf: many greens, dry on rises, lush by water.
-        vec3 turf = mix(vec3(0.050, 0.104, 0.020), vec3(0.140, 0.186, 0.046), smoothstep(0.3, 0.72, nA * 0.6 + nB * 0.4 + (nD - 0.5) * 0.35));
-        turf = mix(turf, vec3(0.235, 0.240, 0.080), smoothstep(0.58, 0.84, n1(p * 0.017 + 0.6) + (nC - 0.5) * 0.3) * 0.6);
-        turf = mix(turf, vec3(0.050, 0.108, 0.026), smoothstep(0.75, 0.2, y) * 0.55);
         float nE = n1(p * 7.3), blade = n1(vec2(p.x * 9.0, p.y * 3.1)), close = 1.0 - smoothstep(0.012, 0.07, px);
-        turf *= 0.70 + nD * 0.38 + nC * 0.22 + ((nE - 0.5) * 0.9 + (blade - 0.5) * 0.7) * close;
-        vec3 hay = mix(vec3(0.120, 0.128, 0.036), vec3(0.300, 0.268, 0.092), smoothstep(0.25, 0.8, nC * 0.45 + nD * 0.3 + n1(vec2(p.x * 0.09 + p.y * 0.03, p.y * 0.21)) * 0.4));
-        turf = mix(turf, hay, smoothstep(0.35, 0.72, cov.g) * (0.55 + 0.4 * smoothstep(0.3, 0.6, nB)));
+        vec3 turf = turfAt(p, y, cov, nA, nB, nC, nD); turf *= 0.70 + nD * 0.38 + nC * 0.22 + ((nE - 0.5) * 0.9 + (blade - 0.5) * 0.7) * close;
         vec3 floorc = mix(vec3(0.045, 0.062, 0.016), vec3(0.10, 0.080, 0.032), smoothstep(0.35, 0.7, nC));
         turf = mix(turf, floorc, smoothstep(0.25, 0.75, cov.r) * 0.9);
         float bloom = smoothstep(0.70, 0.78, n1(p * 0.055 + 0.17)) * smoothstep(0.62, 0.8, n1(p * 5.1)) * (1.0 - smoothstep(0.02, 0.09, px)) * (1.0 - cov.r) * (1.0 - uAutumn);
@@ -129,11 +125,17 @@ export class Ground {
         float snow = uSnow * smoothstep(0.62, 0.86, base.y + (nC - 0.5) * 0.25 + uSnow * 0.12) * smoothstep(0.0, 0.14, y) * (1.0 - road * 0.55);
         snow *= smoothstep(0.35, 0.8, uSnow + (nA - 0.5) * 0.9 + (nB - 0.5) * 0.7 + (nC - 0.5) * 0.35);
         c = mix(c, vec3(0.56, 0.61, 0.70) * (0.86 + nC * 0.16 + nD * 0.1), snow);
+        // An arm's length away the ground breaks up into grains, roots and the round tops of paving stones.
+        float grain = uNear * (1.0 - smoothstep(0.0022, 0.012, px)); vec2 grit = vec2(0.0);
+        if (grain > 0.0) {
+          float g1 = n1(p * 27.0), g2 = n1(p * 83.0); c *= 1.0 + ((g1 - 0.5) * 0.75 + (g2 - 0.5) * 0.5) * grain * (1.0 - snow * 0.7); grit = (slopes(p * 27.0) * 0.9 + slopes(p * 83.0) * 0.8) * grain;
+          if (road > 0.02) { vec2 q = p * 0.92 + (vec2(nD, nE) - 0.5) * 0.02; float e = 0.0032, r0 = smoothstep(0.0, 0.42, cob); grit += vec2(r0 - smoothstep(0.0, 0.42, texture2D(uNoise, q + vec2(e, 0.0)).a), r0 - smoothstep(0.0, 0.42, texture2D(uNoise, q + vec2(0.0, e)).a)) * 2.6 * road * grain * (1.0 - smoothstep(0.46, 0.62, rut + (nC - 0.5) * 0.3)); }
+        }
         gOpen = sf.z; c *= 1.0 - uRain * 0.34 * (1.0 - snow); diffuseColor.rgb = c * mix(0.72, 1.0, gOpen);
         float near = 1.0 - smoothstep(0.03, 0.22, px);
         vec2 s = slopes(p * 0.13) * 0.55 + slopes(p * 0.61) * 0.6 + slopes(p * 2.3) * 0.55 * near + slopes(p * 7.3) * 0.7 * close;
         s *= mix(0.62, 1.7, gRock) * (1.0 - snow * 0.7);
-        gN = normalize(base + vec3(s.x + gRock * (streak - 0.5) * 0.7, gRock * (fine - 0.5) * 1.3, s.y));`,
+        s += grit; gN = normalize(base + vec3(s.x + gRock * (streak - 0.5) * 0.7, gRock * (fine - 0.5) * 1.3, s.y));`,
       fNormal: "normal = normalize((viewMatrix * vec4(gN, 0.0)).xyz);",
       fLight: "outgoingLight -= reflectedLight.indirectDiffuse * (1.0 - gOpen) * 0.85; if (uRain > 0.02 && uSnow < 0.5) { vec3 rv = normalize(vWp - uEye); float pud = smoothstep(0.60, 0.74, n1(vWp.xz * 0.31)) * smoothstep(0.93, 0.99, gN.y + 0.03), fr = 0.03 + 0.97 * pow(1.0 - max(dot(-rv, gN), 0.0), 5.0); vec3 rr = reflect(rv, normalize(mix(gN, vec3(0.0, 1.0, 0.0), pud))); outgoingLight = mix(outgoingLight, skyColor(vec3(rr.x, abs(rr.y), rr.z)), fr * uRain * (0.06 + pud * 0.7) * (1.0 - gRock * 0.7)); }",
     });

@@ -47,6 +47,7 @@ const PATHS: Record<string, string> = {
   peace: "M3 12l4-4 5 2 5-2 4 4-7 6.500q-2 1.6-4 0zM12 10l-3 3.2",
   tune: "M4 7h9M17 7h3M4 17h3M11 17h9M15 5v4M9 15v4", north: "M12 3l5 16-5-3.500L7 19z", talk: "M4 5h16v11h-9l-5 4v-4H4z", expand: "M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5",
   home: "M4 11.500 12 5l8 6.500M6.500 10v9h11v-9M10.500 19v-5h3v5", whole: "M4 6l5-2 6 2 5-2v14l-5 2-6-2-5 2zM9 4v14M15 6v14", book: "M5 4h11a3 3 0 0 1 3 3v13H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h11", chart: "M4 19h16M6.500 16v-5M12 16V6M17.500 16v-8", blight: "M12 3c1 4 5 5.500 5 10a5 5 0 0 1-10 0c0-2 1-3 2-4 .5 1.500 1.500 2 2 2 .5-3 0-5 1-8z", copy: "M9 9h11v11H9zM5 15H4V4h11v1",
+  walk: "M12.500 5.200a1.700 1.700 0 1 0-.01 0M9 21l2.500-6-2-3 1-5 3 2 3 1M11.500 15l3.500 6M10.500 7 7 9.500 6.500 13", up: "M12 19V5M6 11l6-6 6 6",
   month: "M12 4a8 8 0 1 0 .01 0M12 8v4l3 2",
 };
 export const Icon = ({ name, size = 18 }: { name: keyof typeof PATHS | string; size?: number }) => (

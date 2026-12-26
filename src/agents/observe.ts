@@ -1,6 +1,7 @@
 import { bite, blightStage, depth, nextRing, ringAt } from "../engine/blight.ts";
 import { clock, describeCondition, goods, heard, plain } from "../engine/chronicle.ts";
 import { placeName } from "../engine/map.ts";
+import { arrives, buildLeft } from "./ahead.ts";
 import { findPath, tileCost } from "../engine/path.ts";
 import {
   BUILDINGS, OFFER_FOR, RES, SIZE, STRENGTH, TECHS, TPS, UNITS, calendar, daylight, drownChance, harvest, isMilitary, isSoldier, season,
@@ -51,8 +52,10 @@ export interface Observation {
   units: {
     id: number; type: UnitType; x: number; y: number; hp: number; doing: string; idle: boolean; order: string;
     fighting: boolean; hidden: boolean; squad: string; job: Res | "";
+    /** Seconds of road still ahead, 0 for those who stand or work. */
+    eta: number;
   }[];
-  buildings: { id: number; type: BuildingType; x: number; y: number; hp: number; ready: boolean; crew: number; burning: boolean; queue: UnitType[]; forging: Tech | "" }[];
+  buildings: { id: number; type: BuildingType; x: number; y: number; hp: number; ready: boolean; crew: number; burning: boolean; queue: UnitType[]; forging: Tech | ""; /** Seconds until it stands, until the next one is trained, and until the forging is done. */ left: { build: number | null; train: number; forge: number } }[];
   /** Rival units in sight right now. */
   seen: { id: number; type: UnitType; owner: number; x: number; y: number; hp: number }[];
   /** Rival buildings, as last seen. */
@@ -189,12 +192,13 @@ export function observe(sim: Sim, p: number, since = 0, results: string[] = []):
     units: w.units.filter((u) => u.owner === p).map((u) => ({
       id: u.id, type: u.type, x: Math.floor(u.x), y: Math.floor(u.y), hp: Math.round((100 * u.hp) / UNITS[u.type].hp),
       doing: doing(sim, u), idle: sim.isIdle(u), order: u.order.k, fighting: u.target > 0, hidden: u.hidden, squad: u.squad,
-      job: u.order.k === "gather" ? u.order.res : u.job,
+      job: u.order.k === "gather" ? u.order.res : u.job, eta: (u.order.k === "attack" || u.order.k === "move" || u.order.k === "ambush") && !u.target && u.path.length > 4 ? arrives(u) : 0,
     })),
     buildings: w.buildings.filter((b) => b.owner === p).map((b) => ({
       id: b.id, type: b.type, x: b.x, y: b.y, hp: Math.round((100 * b.hp) / BUILDINGS[b.type].hp), ready: b.done >= b.need,
       crew: b.done >= b.need && !b.fire ? 0 : w.units.reduce((n, u) => n + (u.order.k === "build" && u.order.id === b.id ? 1 : 0), 0), burning: !!b.fire,
       queue: b.queue.map((q) => q.unit), forging: b.research?.tech ?? "",
+      left: { build: b.done >= b.need ? 0 : buildLeft(w, b), train: Math.ceil((b.queue[0]?.left ?? 0) / TPS), forge: Math.ceil((b.research?.left ?? 0) / TPS) },
     })),
     seen: w.units.filter((u) => u.owner !== p && sim.canSee(p, u)).map((u) => ({
       id: u.id, type: u.type, owner: u.owner, x: Math.floor(u.x), y: Math.floor(u.y), hp: Math.round((100 * u.hp) / UNITS[u.type].hp),
@@ -296,7 +300,7 @@ export function render(o: Observation): string {
   L.push("\nYOUR UNITS (type, ids, where, health, activity)");
   for (const g of groups.values()) {
     const hp = Math.round(g.reduce((s, u) => s + u.hp, 0) / g.length);
-    L.push(`- ${g.length} ${g[0].type} [${g.map((u) => u.id).join(",")}] at ${g[0].x},${g[0].y}, ${hp}%, ${g[0].doing}${g[0].squad ? `, squad @${g[0].squad}` : ""}`);
+    L.push(`- ${g.length} ${g[0].type} [${g.map((u) => u.id).join(",")}] at ${g[0].x},${g[0].y}, ${hp}%, ${g[0].doing}${g[0].eta ? `, there in ${mins(Math.max(...g.map((u) => u.eta)))}` : ""}${g[0].squad ? `, squad @${g[0].squad}` : ""}`);
   }
   L.push("\nYOUR BUILDINGS");
   const plainOnes = o.buildings.filter((b) => (b.type === "house" || b.type === "farm") && b.ready && b.hp >= 95 && !b.burning);
@@ -306,7 +310,7 @@ export function render(o: Observation): string {
   }
   for (const b of o.buildings) {
     if (plainOnes.includes(b)) continue;
-    L.push(`- ${b.type} #${b.id} at ${b.x},${b.y}${b.burning ? ", ON FIRE: send villagers with repair" : ""}${b.ready ? "" : `, under construction (${b.crew ? `${b.crew} at work` : "abandoned, send villagers with repair"})`}${b.hp < 95 && b.ready ? `, ${b.hp}% intact` : ""}${b.queue.length ? `, training ${b.queue.join(", ")}` : ""}${b.forging ? `, forging ${TECHS[b.forging].label}` : ""}`);
+    L.push(`- ${b.type} #${b.id} at ${b.x},${b.y}${b.burning ? ", ON FIRE: send villagers with repair" : ""}${b.ready ? "" : `, under construction (${b.crew ? `${b.crew} at work${b.left.build === null ? "" : `, ready in ${mins(b.left.build)}`}` : "abandoned, send villagers with repair"})`}${b.hp < 95 && b.ready ? `, ${b.hp}% intact` : ""}${b.queue.length ? `, training ${b.queue.join(", ")}${b.ready ? ` (next in ${mins(b.left.train)})` : ""}` : ""}${b.forging ? `, forging ${TECHS[b.forging].label}, ready in ${mins(b.left.forge)}` : ""}`);
   }
   if (o.chains.length) L.push(`YOUR CHAINS at ${o.chains.map((c) => `${c.x},${c.y}`).join(" ")}`);
   if (o.plans.length) L.push(`YOUR STANDING PLANS\n${o.plans.map((q) => `- "${q.name}" fires ${q.when}`).join("\n")}`);

@@ -271,10 +271,6 @@ export const BUILDS: Record<string, (s: Shape) => void> = {
     cart(s, 0.4, 1.5, 0.5); cart(s, -0.3, 1.36, 2.2); barrel(s, 1.16, 1.36); barrel(s, 1.24, 1.42); barrel(s, -1.12, 1.62); sacks(s, 0.56, 1.88); crates(s, 1.2, 0.86); crates(s, -1.1, 0.72); logs(s, -0.72, 1.98, 3); flag(s, 0.3, 0, 0.86, 1.0, 1.2);
   },
   farm(s) {
-    // Standing grain, row by row, as ragged curtains of stalks.
-    const pos: number[] = [], rnd = (n: number) => { const v = Math.sin(n * 127.1) * 43758.5; return v - Math.floor(v); };
-    for (let r = 0; r < 15; r++) for (let i = 0; i < 74; i++) { const x = -0.9 + i * 0.0216, z = -0.9 + r * 0.088 + (rnd(i + r * 91) - 0.5) * 0.03, h = 0.1 + rnd(i * 3 + r * 17) * 0.055, lean = (rnd(i * 7 + r) - 0.5) * 0.03, k = i % 2; if (x > 0.12 && z > 0.02) continue; pos.push(x - 0.02, 0, z - k * 0.014, x + 0.02, 0, z + k * 0.014, x + lean, h, z + lean); }
-    const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute("normal", new THREE.Float32BufferAttribute(pos.map((_, i) => [0.1, 0.8, 0.58][i % 3]), 3)); s.add(g, { m: M.crop, c: "#a08748" });
     s.within([0.56, 0, 0.3], 0, 1, () => block(s, { w: 0.62, d: 0.42, floors: 1, wall: "timber", roof: "thatch", pitch: 0.95, chimney: -0.3, shutters: true })); s.within([-0.45, 0, 0.7], 0, 1, () => { s.box(0.78, 0.4, 0.4, { ...SKIN.plank, at: [0, 0.2, 0] }); s.box(0.82, 0.4, 0.44, { ...stone(COURSE), at: [0, -0.14, 0] }); s.ends(0.78, 0.36, 0.4, { ...SKIN.plank, at: [0, 0.4, 0] }); roof(s, 0.78, 0.36, 0.4, "thatch", [0, 0.4, 0]); s.box(0.24, 0.3, 0.016, { ...wood("#2f241b"), at: [0, 0.15, 0.204] }); s.box(0.5, 0.018, 0.012, { ...TEAM, at: [0, 0.37, 0.206] }); });
     for (const [x, z, k] of [[0.32, 0.78, 1], [0.54, 0.84, 0.8]]) { s.tube(0.1 * k, 0.12 * k, 0.16 * k, { m: M.thatch, c: "#a08a55", at: [x, 0.08 * k, z] }, 10); s.tube(0.01, 0.12 * k, 0.13 * k, { m: M.thatch, c: "#a08a55", at: [x, 0.22 * k, z] }, 10); }
     rail(s, -0.97, -0.97, 0.97, -0.97); rail(s, -0.97, -0.97, -0.97, 0.97); rail(s, 0.97, -0.97, 0.97, 0.6); rail(s, 0.1, 0.0, 0.1, 0.44); cart(s, 0.8, 0.76, 0.3); sacks(s, 0.1, 0.62);
@@ -329,8 +325,17 @@ export const BUILDS: Record<string, (s: Shape) => void> = {
   },
 };
 /** These four stand on three-tile plots: a larger main building, with yards, sheds and stores filling the rest. */
+/** How much larger the field is than the shape it was drawn as, and what stands on it, as rectangles around the middle of the plot. */
+export const FIELD = 1.42;
+export const YARD: [number, number, number, number][] = [[0.56 * FIELD, 0.3 * FIELD, 0.31 * FIELD, 0.21 * FIELD], [-0.45 * FIELD, 0.7 * FIELD, 0.39 * FIELD, 0.2 * FIELD], [1.02, 0.98, 0.17, 0.17]];
+function grain(s: Shape) {
+  // Standing grain, row by row, as ragged curtains of stalks.
+  const pos: number[] = [], rnd = (n: number) => { const v = Math.sin(n * 127.1) * 43758.5; return v - Math.floor(v); };
+  for (let r = 0; r < 15; r++) for (let i = 0; i < 74; i++) { const x = -0.9 + i * 0.0216, z = -0.9 + r * 0.088 + (rnd(i + r * 91) - 0.5) * 0.03, h = 0.1 + rnd(i * 3 + r * 17) * 0.055, lean = (rnd(i * 7 + r) - 0.5) * 0.03, k = i % 2; if (x > 0.12 && z > 0.02) continue; pos.push(x - 0.02, 0, z - k * 0.014, x + 0.02, 0, z + k * 0.014, x + lean, h, z + lean); }
+  const g = new THREE.BufferGeometry(); g.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); g.setAttribute("normal", new THREE.Float32BufferAttribute(pos.map((_, i) => [0.1, 0.8, 0.58][i % 3]), 3)); s.add(g, { m: M.crop, c: "#a08748" });
+}
 const grand = (type: "farm" | "market" | "armory" | "hospital", k: number, at: V3, more: (s: Shape) => void) => { const core = BUILDS[type]!; BUILDS[type] = (s) => { s.within(at, 0, k, () => core(s)); more(s); }; };
-grand("farm", 1.42, [0, 0, 0], (s) => {
+grand("farm", FIELD, [0, 0, 0], (s) => {
   s.within([1.02, 0, 0.98], -0.3, 1, () => { s.tube(0.16, 0.17, 0.62, { ...stone(RUBBLE), at: [0, 0.31, 0] }, 14); s.tube(0.004, 0.22, 0.3, { ...SKY.shingle, at: [0, 0.77, 0] }, 14); });
   for (const [x, z] of [[0.62, 1.2], [0.8, 1.24], [0.7, 1.08]]) s.tube(0.07, 0.09, 0.14, { m: M.thatch, c: "#a08a55", at: [x, 0.07, z] }, 10);
 });
@@ -349,6 +354,9 @@ grand("hospital", 1.36, [0, 0, -0.06], (s) => {
   s.tube(0.09, 0.1, 0.13, { ...stone(RUBBLE), at: [0.62, 0.06, 1.2] }, 12); cart(s, -0.5, 1.24, 1.7); logs(s, 1.28, -0.5, 3); rail(s, -1.4, 1.38, -0.3, 1.38); rail(s, 0.3, 1.38, 1.4, 1.38);
 });
 /** Where smoke leaves each building, from its centre. */
+/** The field without its grain, for when real stalks stand there. */
+BUILDS.yard = BUILDS.farm; { const yard = BUILDS.farm!; BUILDS.farm = (s) => { s.within([0, 0, 0], 0, FIELD, () => grain(s)); yard(s); }; }
+
 export const SMOKE: Record<string, V3> = { camp: [0.08, 0.26, 0.34], house: [0.06, 1.42, 0.22], house2: [0.26, 0.98, -0.06], house3: [0.19, 1.34, -0.16], village: [1.05, 1.5, -0.32], keep: [0.64, 2.42, -1.35], farm: [0.53, 1.39, 0.36], armory: [-0.68, 2.04, -0.6], blacksmith: [0.52, 1.95, -0.38], hospital: [0.78, 1.74, 0.0] };
 export const HOUSES = ["house", "house2", "house3"];
 
@@ -381,8 +389,11 @@ function horse(s: Shape, coat: string, armored: boolean) {
   s.add(new THREE.CylinderGeometry(0.062, 0.125, 0.44, 9), { ...hide, at: [0, 1.0, 0.44], rot: [0.62, 0, 0], scale: [0.72, 1, 1] }); s.ball(0.075, { ...hide, at: [0, 1.17, 0.57], scale: [0.72, 1, 1.1] }, 9); s.add(new THREE.CylinderGeometry(0.036, 0.062, 0.25, 8), { m: armored ? M.metal : M.skin, c: armored ? "#6d7278" : coat, at: [0, 1.11, 0.7], rot: [2.05, 0, 0], scale: [0.82, 1, 1] });
   for (const x of [-0.03, 0.03]) s.add(new THREE.ConeGeometry(0.017, 0.07, 5), { ...hide, at: [x, 1.265, 0.55], rot: [-0.1, 0, x * -4] }); s.box(0.018, 0.4, 0.07, { ...mane, at: [0, 1.06, 0.38], rot: [0.62, 0, 0] }); s.add(new THREE.CylinderGeometry(0.018, 0.045, 0.46, 7), { ...mane, at: [0, 0.62, -0.5], rot: [0.16, 0, 0] });
   ([[-0.09, 0.3, 1], [0.09, 0.3, -1], [-0.095, -0.32, -0.9], [0.095, -0.32, 0.9]] as const).forEach(([x, z, w]) => { const q = { joint: [x, 0.7, z] as V3, swing: w }, back = z < 0 ? -0.03 : 0; s.tube(0.062, 0.034, 0.32, { ...hide, at: [x, 0.54, z], ...q }, 7); s.tube(0.03, 0.022, 0.34, { ...hide, at: [x, 0.23, z + back], ...q }, 7); s.tube(0.026, 0.038, 0.06, { ...mane, at: [x, 0.035, z + back + 0.008], ...q }, 7); });
+  for (const x of [-0.047, 0.047]) { s.ball(0.0135, { m: M.metal, c: "#120d0a", at: [x, 1.185, 0.622] }, 7); s.ball(0.007, { m: M.plain, c: "#1a1310", at: [x * 0.55, 1.055, 0.812] }, 5); }
+  for (const [y, z, r] of [[1.085, 0.75, 0.056], [1.155, 0.62, 0.071]] as const) s.add(new THREE.TorusGeometry(r, 0.006, 4, 12), { m: M.plain, c: LEATHER, at: [0, y, z], rot: [0.48, 0, 0], scale: [0.86, 1, 1] });
+  for (const x of [-1, 1]) { s.tube(0.0045, 0.0045, 0.6, { m: M.plain, c: LEATHER, at: [x * 0.068, 1.08, 0.48], rot: [1.72, 0, x * -0.05] }, 4); s.tube(0.005, 0.005, 0.3, { m: M.plain, c: LEATHER, at: [x * 0.192, 0.8, 0.045] }, 4); s.add(new THREE.TorusGeometry(0.028, 0.006, 4, 10), { m: M.metal, c: "#6d7278", at: [x * 0.194, 0.64, 0.05] }); }
   s.box(0.25, 0.03, 0.3, { m: M.plain, c: LEATHER, at: [0, 0.95, -0.02] }); s.box(0.2, 0.09, 0.04, { m: M.plain, c: LEATHER, at: [0, 0.99, -0.18] });
-  if (armored) { s.add(new THREE.CylinderGeometry(0.19, 0.23, 0.4, 14, 1, true), { ...TEAM, m: M.team, at: [0, 0.7, -0.01], scale: [0.98, 1, 2.15] }); s.add(new THREE.SphereGeometry(0.195, 12, 6, 0, 6.284, 0, 1.6), { ...TEAM, at: [0, 0.8, -0.01], scale: [0.96, 0.72, 2.12] }); s.add(new THREE.CylinderGeometry(0.082, 0.15, 0.36, 9, 1, true), { ...TEAM, at: [0, 0.98, 0.42], rot: [0.62, 0, 0], scale: [0.78, 1, 1.05] }); }
+  if (armored) { s.add(new THREE.CylinderGeometry(0.212, 0.25, 0.42, 20, 1, true), { ...TEAM, m: M.team, at: [0, 0.7, -0.01], scale: [0.98, 1, 2.3] }); s.add(new THREE.SphereGeometry(0.217, 20, 9, 0, 6.284, 0, 1.6), { ...TEAM, at: [0, 0.8, -0.01], scale: [0.96, 0.86, 2.26] }); s.add(new THREE.CylinderGeometry(0.098, 0.17, 0.36, 14, 1, true), { ...TEAM, at: [0, 0.98, 0.43], rot: [0.62, 0, 0], scale: [0.8, 1, 1.16] }); }
 }
 function hull(s: Shape, L: number, W: number, H: number, c: string) {
   const n = 10, pos: number[] = [], idx: number[] = [];
@@ -396,6 +407,8 @@ export const FOLK: Record<string, (s: Shape) => void> = {
   villager(s) { person(s, { helm: "straw" }); arm(s, -0.15, { m: M.linen, c: "#a3957a" }, -0.8, 0); arm(s, 0.15, { m: M.linen, c: "#a3957a" }, 0.8, 1); s.tube(0.008, 0.01, 0.5, { ...wood(OAK), at: [0.145, 0.48, 0.18], rot: [1.2, 0, 0], joint: [0.13, 0.79, 0], swing: 0.8, act: 1 }, 5); s.box(0.014, 0.06, 0.09, { m: M.metal, c: "#6a7076", at: [0.145, 0.41, 0.4], joint: [0.13, 0.79, 0], swing: 0.8, act: 1 }); },
   spearman(s) { person(s, { helm: "iron", mail: true }); arm(s, -0.155, { m: M.metal, c: "#5e6368" }, -0.3, 0); arm(s, 0.155, { m: M.metal, c: "#5e6368" }, 0.3, 0.5); s.tube(0.009, 0.009, 1.5, { ...wood(OAK), at: [0.17, 0.75, 0.06], rot: [0.06, 0, 0], joint: [0.13, 0.79, 0], act: 0.62 }, 5); s.add(new THREE.ConeGeometry(0.019, 0.13, 5), { m: M.metal, c: "#a7adb3", at: [0.17, 1.56, 0.11], rot: [0.06, 0, 0], joint: [0.13, 0.79, 0], act: 0.62 }); shield(s, -0.14, 0.62, 0.12, 1.1); },
   archer(s) { person(s, { helm: "hood" }); arm(s, -0.15, { m: M.linen, c: "#4a4a36" }, -0.4, -0.95); arm(s, 0.15, { m: M.linen, c: "#4a4a36" }, 0.4, 0.55); s.add(new THREE.TorusGeometry(0.36, 0.009, 5, 14, 2.3), { ...wood("#5b3d26"), at: [-0.19, 0.62, -0.05], rot: [0, Math.PI / 2, 0.42], joint: [-0.13, 0.79, 0], act: -0.18 }); s.tube(0.034, 0.026, 0.3, { m: M.plain, c: LEATHER, at: [0.05, 0.72, -0.105], rot: [0.16, 0, 0.32] }, 7); for (const x of [0, 0.02, -0.02]) s.box(0.012, 0.06, 0.012, { m: M.plain, c: "#b9ae97", at: [x + 0.0, 0.89, -0.13] }); },
+  steed(s) { horse(s, "#5f4430", false); },
+  charger(s) { horse(s, "#2f2722", true); },
   scout(s) { horse(s, "#5f4430", false); s.within([0, 0.5, -0.04], 0, 0.95, () => { person(s, { helm: "hood" }, true); arm(s, -0.15, { m: M.linen, c: "#4e4636" }, 0, 0); arm(s, 0.15, { m: M.linen, c: "#4e4636" }, 0, 0.4); s.add(new THREE.CylinderGeometry(0.1, 0.18, 0.4, 9, 1, true, 1.7, 2.9), { ...TEAM, m: M.cloth, at: [0, 0.66, -0.015] }); }); },
   knight(s) { horse(s, "#2f2722", true); s.within([0, 0.52, -0.04], 0, 0.98, () => { person(s, { helm: "iron", mail: true }, true); arm(s, -0.16, { m: M.metal, c: "#7d838a" }, 0, 0); arm(s, 0.16, { m: M.metal, c: "#7d838a" }, 0, 0.35); for (const x of [-0.12, 0.12]) s.ball(0.05, { m: M.metal, c: "#7d838a", at: [x, 0.79, 0], scale: [1, 0.8, 1] }, 8); s.tube(0.01, 0.014, 1.75, { ...wood("#8a7a60"), at: [0.18, 0.66, 0.5], rot: [1.3, 0, 0], joint: [0.13, 0.79, 0], act: 0.2 }, 6); s.add(new THREE.ConeGeometry(0.018, 0.1, 5), { m: M.metal, c: "#a7adb3", at: [0.18, 0.9, 1.38], rot: [1.3, 0, 0], joint: [0.13, 0.79, 0], act: 0.2 }); s.add(new THREE.PlaneGeometry(0.22, 0.1).rotateY(Math.PI / 2), { ...TEAM, m: M.cloth, at: [0.18, 0.79, 1.16], joint: [0.13, 0.79, 0], act: 0.2 }); shield(s, -0.19, 0.6, 0.06, 1.05); }); },
   thief(s) { person(s, { tunic: "#2a2728", helm: "hood", legs: "#231f1d" }); arm(s, -0.145, { m: M.linen, c: "#2a2728" }, -0.7, 0); arm(s, 0.145, { m: M.linen, c: "#2a2728" }, 0.7, 0.8); s.ball(0.1, { m: M.linen, c: "#6f5e42", at: [0.02, 0.74, -0.15], scale: [1, 1.15, 0.85] }, 9); s.box(0.1, 0.018, 0.17, { ...TEAM, at: [0, 0.815, 0.0] }); s.box(0.009, 0.014, 0.14, { m: M.metal, c: "#a7adb3", at: [0.137, 0.44, 0.11], joint: [0.13, 0.79, 0], swing: 0.7, act: 0.8 }); },
@@ -429,16 +442,34 @@ function shrub(s: Shape, x: number, z: number, r: number, k: number) {
     if (i % 5 === 2) for (let j = 0; j < 3; j++) s.ball(0.0125, { m: M.plain, c: j ? "#9a2433" : "#741a2b", at: [x + Math.cos(a + j * 0.09) * w * r * far * 1.04, r * 0.7 + y * r * 0.86 * far - j * 0.016, z + Math.sin(a + j * 0.09) * w * r * far * 1.04] }, 4);
   }
 }
+/** The same bush from an arm's length: small folded leaves, many more of them, and round fruit in clusters. */
+function bramble(s: Shape, x: number, z: number, r: number, k: number) {
+  s.ball(r * 0.76, { m: M.leaf, c: "#18220f", at: [x, r * 0.72, z], scale: [1, 0.86, 1] }, 10);
+  for (let i = 0; i < 330; i++) {
+    const y = 1 - (i / 330) * 1.5, w = Math.sqrt(Math.max(0, 1 - y * y)), a = i * 2.39996 + k, far = 0.78 + (((i * 37 + k * 11) % 17) / 17) * 0.4, l = r * (0.105 + ((i * 7) % 5) * 0.013), b = l * 0.52, g = new THREE.BufferGeometry();
+    const p = [[0, -l, 0], [b, -l * 0.25, l * 0.2], [0, -l * 0.2, 0], [b * 0.8, l * 0.35, l * 0.2], [0, l * 0.4, l * 0.02], [0, l, -l * 0.22], [-b, -l * 0.25, l * 0.2], [-b * 0.8, l * 0.35, l * 0.2]], f = [0, 1, 2, 2, 1, 3, 2, 3, 4, 4, 3, 5, 0, 2, 6, 2, 7, 6, 2, 4, 7, 4, 5, 7];
+    g.setAttribute("position", new THREE.Float32BufferAttribute(f.flatMap((v) => p[v]), 3)); g.computeVertexNormals();
+    s.add(g, { m: M.leaf, c: ["#3c5223", "#4b612a", "#2f441e", "#566a2c"][i % 4], at: [x + Math.cos(a) * w * r * far, r * 0.74 + y * r * 0.86 * far, z + Math.sin(a) * w * r * far], rot: [-Math.asin(Math.max(-1, Math.min(1, y))) * 0.8 + ((i % 7) - 3) * 0.2, 1.5708 - a + ((i % 5) - 2) * 0.24, i * 1.3] });
+    if (i % 13 === 4 && y > -0.35) for (let j = 0; j < 5; j++) s.ball(0.0085 + (j % 3) * 0.001, { m: M.metal, c: ["#9a2433", "#741a2b", "#b03038"][j % 3], at: [x + Math.cos(a + (j % 3) * 0.07) * w * r * far * 1.05, r * 0.72 + y * r * 0.86 * far - (j >> 1) * 0.014, z + Math.sin(a + (j % 3) * 0.07) * w * r * far * 1.05 + (j % 2) * 0.008] }, 8);
+  }
+}
 /** Node props: berry bushes, ore, stones and fish rings share the same material. */
 export const PROPS: Record<string, (s: Shape) => void> = {
   berries(s) { ([[0, 0, 0.24, 1], [0.25, 0.13, 0.17, 2], [-0.21, 0.18, 0.19, 3]] as const).forEach(([x, z, r, k]) => shrub(s, x, z, r, k)); },
+  bramble(s) { ([[0, 0, 0.24, 1], [0.25, 0.13, 0.17, 2], [-0.21, 0.18, 0.19, 3]] as const).forEach(([x, z, r, k]) => bramble(s, x, z, r, k)); },
   stone(s) { ([[0, 0, 0.3, 1], [0.32, 0.16, 0.2, 2], [-0.27, 0.16, 0.21, 3], [0.06, -0.31, 0.18, 4]] as const).forEach(([x, z, r, k]) => boulder(s, x, z, r, k, "#8e887e")); },
   iron(s) { ([[0, 0, 0.29, 5], [0.3, 0.15, 0.19, 6], [-0.27, 0.12, 0.21, 7]] as const).forEach(([x, z, r, k]) => { boulder(s, x, z, r, k, "#6a5145"); for (let i = 0; i < 4; i++) { const a = i * 1.7 + k; s.add(new THREE.OctahedronGeometry(r * 0.17, 0), { m: M.metal, c: "#5b6167", at: [x + Math.cos(a) * r * 0.72, r * (0.45 + (i % 3) * 0.16), z + Math.sin(a) * r * 0.72], rot: [a, a * 2, 0], scale: [1, 1.5, 0.8] }); } }); },
   gold(s) { ([[0, 0, 0.29, 8], [0.3, 0.15, 0.19, 9], [-0.27, 0.12, 0.21, 10]] as const).forEach(([x, z, r, k]) => { boulder(s, x, z, r, k, "#80766a"); for (let i = 0; i < 7; i++) { const a = i * 1.1 + k; s.add(new THREE.OctahedronGeometry(r * 0.13, 0), { m: M.metal, c: "#b98b34", at: [x + Math.cos(a) * r * 0.76, r * (0.35 + (i % 4) * 0.15), z + Math.sin(a) * r * 0.76], rot: [a, a * 2, 0], scale: [1.3, 0.8, 0.7] }); } }); },
   fish(s) { for (const [x, z, a] of [[0, 0, 0.4], [0.24, 0.16, 1.5], [-0.2, 0.2, 2.9]]) s.within([x, -0.02, z], a, 1, () => { s.ball(0.07, { m: M.metal, c: "#a9bcc6", at: [0, 0.03, 0], scale: [0.5, 0.75, 1.9] }, 8); s.add(new THREE.ConeGeometry(0.05, 0.1, 4), { m: M.metal, c: "#a9bcc6", at: [0, 0.03, -0.17], rot: [1.57, 0, 0], scale: [0.4, 1, 1] }); }); },
   chain(s) { for (let i = -3; i <= 3; i++) s.add(new THREE.TorusGeometry(0.085, 0.026, 5, 9), { m: M.metal, c: "#c4ccd2", at: [i * 0.13, 0.05, Math.sin(i * 1.3) * 0.07], rot: [i % 2 ? 1.57 : 0.5, 0, 0.2] }); for (const x of [-0.45, 0.45]) s.add(new THREE.ConeGeometry(0.05, 0.22, 5), { ...TEAM, at: [x, 0.1, 0] }); },
   arrow(s) { s.box(0.03, 0.03, 0.62, { m: M.wood, c: "#8d7a5b" }); s.add(new THREE.ConeGeometry(0.045, 0.14, 4), { m: M.metal, c: "#dfe5e9", at: [0, 0, 0.37], rot: [1.57, 0, 0] }); s.box(0.12, 0.02, 0.14, { ...TEAM, at: [0, 0, -0.26] }); s.box(0.02, 0.12, 0.14, { ...TEAM, at: [0, 0, -0.26] }); },
-  sheep(s) { for (const [x, y, z, r] of [[0, 0.17, 0, 0.09], [0, 0.18, 0.08, 0.075], [0, 0.175, -0.09, 0.08], [0.035, 0.2, 0.0, 0.06], [-0.035, 0.2, -0.03, 0.06]]) s.ball(r, { m: M.linen, c: "#b8ad98", at: [x, y, z], scale: [0.92, 0.9, 1.05] }, 8); s.ball(0.038, { m: M.skin, c: "#3a3029", at: [0, 0.17, 0.185], scale: [0.8, 0.95, 1.4] }, 7); for (const x of [-0.045, 0.045]) for (const z of [-0.075, 0.075]) s.tube(0.011, 0.01, 0.11, { m: M.skin, c: "#3a3029", at: [x, 0.055, z], joint: [x, 0.11, z], swing: x * z > 0 ? 1 : -1 }, 5); },
+  sheep(s) {
+    // A fleece is many small curls over one round body.
+    s.ball(0.088, { m: M.linen, c: "#9c917d", at: [0, 0.172, -0.01], scale: [0.9, 0.86, 1.5] }, 10);
+    for (let i = 0; i < 46; i++) { const y = 1 - (i + 0.5) / 23, a = i * 2.39996, r = Math.sqrt(1 - Math.min(1, y * y)); if (y < -0.72) continue; s.ball(0.029 + (i % 5) * 0.003, { m: M.linen, c: i % 3 ? "#b8ad98" : "#a89d88", at: [Math.cos(a) * r * 0.072, 0.175 + y * 0.07, -0.01 + Math.sin(a) * r * 0.12] }, 6); }
+    s.tube(0.03, 0.042, 0.08, { m: M.linen, c: "#a89d88", at: [0, 0.205, 0.125], rot: [0.9, 0, 0] }, 8); s.ball(0.033, { m: M.skin, c: "#3a3029", at: [0, 0.222, 0.168], scale: [0.8, 0.95, 1.1] }, 9); s.tube(0.015, 0.027, 0.07, { m: M.skin, c: "#3a3029", at: [0, 0.2, 0.205], rot: [2.05, 0, 0] }, 8);
+    for (const x of [-1, 1]) { s.ball(0.014, { m: M.skin, c: "#4a3d33", at: [x * 0.036, 0.226, 0.155], scale: [1.5, 0.5, 0.8] }, 6); s.ball(0.005, { m: M.metal, c: "#0f0b09", at: [x * 0.0245, 0.23, 0.188] }, 5); for (const z of [-0.085, 0.075]) s.tube(0.011, 0.009, 0.12, { m: M.skin, c: "#3a3029", at: [x * 0.045, 0.06, z], joint: [x * 0.045, 0.11, z], swing: x * z > 0 ? 1 : -1 }, 6); }
+  },
   deer(s) { const c = "#6b4a30"; s.add(new THREE.CapsuleGeometry(0.062, 0.2, 3, 8), { m: M.skin, c, at: [0, 0.31, 0], rot: [1.57, 0, 0], scale: [0.85, 1, 1.1] }); s.add(new THREE.CylinderGeometry(0.022, 0.045, 0.19, 7), { m: M.skin, c, at: [0, 0.42, 0.16], rot: [0.55, 0, 0] }); s.ball(0.032, { m: M.skin, c, at: [0, 0.51, 0.225], scale: [0.75, 0.85, 1.7] }, 7); for (const x of [-1, 1]) { s.box(0.008, 0.13, 0.008, { m: M.plain, c: "#8b7a5e", at: [x * 0.03, 0.59, 0.18], rot: [-0.3, 0, x * -0.35] }); s.box(0.007, 0.06, 0.007, { m: M.plain, c: "#8b7a5e", at: [x * 0.052, 0.61, 0.2], rot: [0.7, 0, 0] }); } for (const x of [-0.035, 0.035]) for (const z of [-0.12, 0.12]) s.tube(0.016, 0.009, 0.28, { m: M.skin, c: "#5a3d28", at: [x, 0.14, z], joint: [x, 0.28, z], swing: x * z > 0 ? 1 : -1 }, 5); s.ball(0.02, { m: M.linen, c: "#cfc4ae", at: [0, 0.34, -0.17] }, 5); },
   /** Faces along x, so that its wings beat about its own length. */
   bird(s) { s.ball(0.03, { m: M.plain, c: "#26221f", at: [0, 0, 0], scale: [2.1, 0.8, 0.8] }, 7); s.ball(0.018, { m: M.plain, c: "#26221f", at: [0.07, 0.008, 0], scale: [1.4, 1, 1] }, 6); s.box(0.06, 0.005, 0.045, { m: M.plain, c: "#2c2825", at: [-0.075, 0, 0] }); for (const q of [-1, 1]) { s.box(0.06, 0.006, 0.12, { m: M.plain, c: "#312c28", at: [0, 0.004, q * 0.075], joint: [0, 0, q * 0.015], swing: q }); s.box(0.042, 0.005, 0.11, { m: M.plain, c: "#1f1c1a", at: [-0.012, 0.004, q * 0.185], joint: [0, 0, q * 0.015], swing: q * 1.25 }); } },
@@ -462,6 +493,7 @@ export const KIT_VERTEX = {
 const KIT_FRAG = /* glsl */ `varying vec3 vCol, vLoc, vLn; varying vec4 vTint, vMore; varying float vMat, vTop; float kGlow, kH;`;
 const KIT_COLOR = /* glsl */ `
   if (vTop > vMore.x + (n1(vLoc.xy * 0.7) - 0.5) * 0.25) discard;
+  if (int(vMat + 0.5) == 13 && inTheWay(vWp, 0.5)) discard;
   if (vTint.a < 0.99) { ivec2 g = ivec2(gl_FragCoord.xy) % 2; if (vTint.a < (float(g.x + g.y * 2) + 0.5) * 0.25) discard; }
   vec2 u = vLoc.xy, uo = u + vLoc.z * vec2(37.0, 11.0);
   float kp = length(fwidth(u)), fine = 1.0 - smoothstep(0.010, 0.042, kp), grain = n1(uo * 0.9), small = n1(uo * 3.7), tiny = n1(uo * 11.0), soak = n1(vec2(uo.x * 2.6, uo.y * 0.22));
@@ -479,7 +511,7 @@ const KIT_COLOR = /* glsl */ `
   else if (m == 9) { kGlow = uNight * vMore.w * (0.8 + 0.2 * sin(uTime * 5.0 + vWp.x * 9.0)) * step(0.32, fract(sin(dot(floor(vWp * 7.0), vec3(12.9, 78.2, 37.7))) * 4375.5)); }
   else if (m == 10) { c *= 0.72 + small * 0.3 + tiny * 0.14; }
   else if (m == 11) { kGlow = 1.1 + 0.3 * sin(uTime * 6.0 + vLoc.x * 30.0); }
-  else if (m == 13) { c *= 0.45 + small * 1.1; }
+  else if (m == 13) { c *= 0.45 + small * 1.1; if (uNear > 0.0) { float vein = abs(fract((u.y - abs(u.x) * 0.9) * 95.0) - 0.5); c *= 1.0 + uNear * (smoothstep(0.0011, 0.0002, abs(u.x)) * 0.55 - smoothstep(0.36, 0.5, vein) * 0.2) * fine; } }
   else if (m == 14) { c *= 0.6 + grain * 0.4 + small * 0.24 + tiny * 0.12; }
   else if (m == 15) { vec2 w2 = vWp.xz * 1.7 + vWp.y; float r1 = n1(w2), r2 = n1(w2 * 4.1); c *= 0.42 + r1 * 0.62 + r2 * 0.3; c = mix(c, vec3(0.08, 0.095, 0.03), smoothstep(0.5, 0.8, r1) * smoothstep(0.2, 0.9, vLn.y) * 0.7); kH = r2 * 0.02; }
   // Rain runs down the walls and mud splashes up them.

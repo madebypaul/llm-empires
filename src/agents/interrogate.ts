@@ -40,6 +40,7 @@ export function dossier(c: AskContext): string {
     if (d.intent) L.push(`Intent: ${d.intent}`);
     if (d.thoughts) L.push(`Reasoning given at the time: ${d.thoughts}`);
     if (d.expect) L.push(`Prediction: ${d.expect}`);
+    if (d.plan) L.push(`Plan it gave: ${d.plan}`);
     L.push(`Orders: ${JSON.stringify(d.commands).slice(0, 3000)}`);
     const after = aftermath(c.events, d.id).filter((e) => e.tick <= c.now);
     L.push(`What came of it:\n${after.length ? after.map((e) => `- ${line(e, c.players)}`).join("\n") : "- nothing notable so far"}`);
@@ -70,6 +71,7 @@ export function answerFromRecord(c: AskContext): string {
   const out: string[] = [];
   if (d.thoughts) out.push(d.thoughts);
   else if (d.intent) out.push(`The aim was to ${d.intent}.`);
+  if (d.plan) out.push(d.plan);
   if (d.expect) out.push(`Prediction at the time: ${d.expect}.`);
   const after = aftermath(c.events, d.id).filter((e) => e.tick <= c.now && e.weight > 1).slice(-3);
   if (after.length) out.push(`What followed: ${after.map((e) => `${clock(e.tick / TPS)}, ${plain(tell(e), c.players)}`).join(" ")}`);

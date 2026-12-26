@@ -1,7 +1,7 @@
 import * as THREE from "three";
 import { ringAt } from "../../engine/blight.ts";
 import { BUILDINGS, SIZE, TPS, dayPhase, season } from "../../engine/rules.ts";
-import type { Building, GameEvent, Unit, World } from "../../engine/types.ts";
+import { N, type Building, type GameEvent, type Unit, type World } from "../../engine/types.ts";
 import { Actors } from "./actors.ts";
 import { Flora } from "./flora.ts";
 import { noiseTexture, shared } from "./glsl.ts";
@@ -9,12 +9,23 @@ import { Ground } from "./ground.ts";
 import { Finish, Heavens, Weather } from "./heavens.ts";
 import { firstMet, footing, landKey, relief, shaping, type Land } from "./land.ts";
 import { Overlay } from "./overlay.ts";
+import { YARD } from "./kit.ts";
+import { Pace, sharpness } from "./pace.ts";
 import { TINCTURES } from "./palette.ts";
+import { Turf } from "./turf.ts";
 
 export { companies, seat, spoken, VOICE, type Company } from "./overlay.ts";
 
 /** x and y: the tile looked at. z: pixels per tile there. tilt and yaw bend the view in radians from its usual pose. */
-export interface Camera { x: number; y: number; z: number; tilt?: number; yaw?: number }
+export interface Camera { x: number; y: number; z: number; tilt?: number; yaw?: number; /** The eye down among the people; it takes over as `k` goes from 0 to 1. */ walk?: Walk | null }
+/** An eye anywhere in the world: x and y in tiles, `up` its height above sea level, looking along yaw and pitch. */
+export interface Walk {
+  k: number; x: number; y: number; up: number; yaw: number; pitch: number;
+  /** Share of the height by which the picture moves up, to clear something laid over its lower part. */
+  lift?: number;
+  /** Whom the eye is with: where they are, and how wide to keep the view of them clear. */
+  to?: { x: number; y: number; up: number; room: number } | null;
+}
 
 export interface Scene {
   world: World;
@@ -38,7 +49,9 @@ export interface Scene {
 
 /** auto follows the screen and the speed of the machine; hd draws at most 1080 lines; uhd draws every pixel of the screen, up to 4K. */
 export type Quality = "auto" | "hd" | "uhd";
-const FOV = 32, TAN = Math.tan((FOV * Math.PI) / 360);
+const FOV = 32, NEAR_FOV = 50, TAN = Math.tan((FOV * Math.PI) / 360);
+/** Zoom that a walking eye counts as, for everything sized by zoom. */
+const BESIDE = 110;
 const smooth = (a: number, b: number, v: number) => { const t = Math.max(0, Math.min(1, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
 
 /** The GPU side, kept between pages so the world does not have to be raised twice. */
@@ -47,7 +60,7 @@ class Stage {
   readonly scene = new THREE.Scene();
   readonly cam = new THREE.PerspectiveCamera(FOV, 1, 0.5, 1500);
   readonly sky = new Heavens(); readonly finish = new Finish(); readonly actors = new Actors(); readonly weather = new Weather();
-  ground: Ground | null = null; flora: Flora | null = null; land: Land | null = null;
+  ground: Ground | null = null; flora: Flora | null = null; turf: Turf | null = null; land: Land | null = null;
   readonly tiles = new THREE.DataTexture(new Uint8Array(SIZE * SIZE * 4), SIZE, SIZE);
   readonly soft = new Float32Array(SIZE * SIZE * 4);
   constructor() {
@@ -58,8 +71,8 @@ class Stage {
     this.scene.add(this.sky.group, this.actors.group, this.weather.mesh); this.scene.matrixWorldAutoUpdate = true;
   }
   raise(l: Land, w: World) {
-    if (this.ground) { this.scene.remove(this.ground.group); this.ground.dispose(); } if (this.flora) { this.scene.remove(this.flora.group); this.flora.dispose(); }
-    this.land = l; this.ground = new Ground(l); this.flora = new Flora(l, w, this.gl); this.scene.add(this.ground.group, this.flora.group); this.soft.fill(0); this.actors.reset();
+    if (this.ground) { this.scene.remove(this.ground.group); this.ground.dispose(); } if (this.flora) { this.scene.remove(this.flora.group); this.flora.dispose(); } if (this.turf) { this.scene.remove(this.turf.group); this.turf.dispose(); }
+    this.land = l; this.ground = new Ground(l); this.flora = new Flora(l, w, this.gl); this.turf = new Turf(l, this.ground.tex); this.scene.add(this.ground.group, this.flora.group, this.turf.group); this.soft.fill(0); this.actors.reset();
   }
 }
 let stage: Stage | null | undefined;
@@ -79,9 +92,9 @@ export class Renderer {
   quality: Quality = "auto";
   /** Set to hold the weather still, for pictures; otherwise showers follow the clock. */
   rain: number | null = null;
-  /** How much a slow machine is spared, 0 to 3. */
-  lean = 0; private count = 0;
-  private scale = 1; private slow = 0; private frames = 0; private spent = 0; private lastAt = 0; private lastSync = -1e9; private sized = "";
+  /** How much this machine is asked for. */
+  readonly pace = new Pace(); private count = 0;
+  private lastAt = 0; private lastSync = -1e9; private sized = "";
   private ray = new THREE.Raycaster(); private tmp = new THREE.Vector3(); private start = performance.now();
 
   constructor(readonly host: HTMLElement) {
@@ -110,8 +123,47 @@ export class Renderer {
     const d = this.height / (2 * TAN * cam.z), l = this.land, y = l ? footing(l, cam.x, cam.y) : 0, c = this.stage!.cam;
     c.position.set(cam.x + Math.sin(yaw) * Math.cos(pitch) * d, y + Math.sin(pitch) * d, cam.y + Math.cos(yaw) * Math.cos(pitch) * d);
     if (l) c.position.y = Math.max(c.position.y, footing(l, Math.max(-25, Math.min(SIZE + 25, c.position.x)), Math.max(-25, Math.min(SIZE + 25, c.position.z))) + 1.1);
-    c.lookAt(cam.x, y, cam.y); c.aspect = this.width / this.height; c.near = Math.max(0.3, d * 0.04); c.far = 900 + d * 2; c.updateProjectionMatrix(); c.updateMatrixWorld();
-    return { d, y };
+    c.lookAt(cam.x, y, cam.y); c.aspect = this.width / this.height; c.near = Math.max(0.3, d * 0.04); c.far = 900 + d * 2; c.fov = FOV;
+    const v = cam.walk; let z = cam.z, reach = d;
+    if (v && v.k > 0) {
+      // Down from the map in one glide: the place first and the look along with it.
+      const k = v.k * v.k * (3 - 2 * v.k), low = this.low.setFromEuler(this.turned.set(v.pitch, v.yaw, 0, "YXZ")); c.quaternion.slerp(low, k); this.spot.set(v.x, v.up, v.y);
+      const drop = 1 - (1 - k) * (1 - k); c.position.x += (v.x - c.position.x) * k; c.position.z += (v.y - c.position.z) * k; c.position.y += (v.up - c.position.y) * drop;
+      if (l && k < 1) c.position.y = Math.max(c.position.y, footing(l, Math.max(-25, Math.min(SIZE + 25, c.position.x)), Math.max(-25, Math.min(SIZE + 25, c.position.z))) + 1.1 * (1 - k) + 0.05);
+      c.fov = FOV + (NEAR_FOV - FOV) * k; c.near = Math.exp(Math.log(c.near) * (1 - k) + Math.log(0.045) * k); z = Math.exp(Math.log(z) * (1 - k) + Math.log(BESIDE) * k); reach = d * (1 - k) + 7 * k;
+    }
+    const lift = (v?.lift ?? 0) * (v?.k ?? 0); c.view = lift ? { enabled: true, fullWidth: 1, fullHeight: 1, offsetX: 0, offsetY: lift, width: 1, height: 1 } : null;
+    c.updateProjectionMatrix(); c.updateMatrixWorld();
+    return { d: reach, y, z, k: v && v.k > 0 ? v.k * v.k * (3 - 2 * v.k) : 0 };
+  }
+  private low = new THREE.Quaternion(); private turned = new THREE.Euler(); private spot = new THREE.Vector3();
+  private world: World | null = null; private dim = 0.4;
+  /** The lay of the land for an eye that walks on it: the ground, and how high the wall, trunk or rock on a spot is. */
+  readonly terrain = {
+    floor: (x: number, y: number) => (this.stage?.land ? footing(this.stage.land, Math.max(-25, Math.min(SIZE + 25, x)), Math.max(-25, Math.min(SIZE + 25, y))) : 0),
+    high: (x: number, y: number) => {
+      const st = this.stage, w = this.world; if (!st?.flora || !w) return 0;
+      for (const b of w.buildings) if (b.type === "farm") {
+        const X = x - b.x - b.w / 2, Y = y - b.y - b.h / 2; if (b.done >= b.need && Math.abs(X) < 1.5 && Math.abs(Y) < 1.5 && YARD.some(([a, c, w, d]) => Math.abs(X - a) < w + 0.06 && Math.abs(Y - c) < d + 0.06)) return 0.9;
+      } else if (b.type !== "dock" && x > b.x + 0.06 && y > b.y + 0.06 && x < b.x + b.w - 0.06 && y < b.y + b.h - 0.06) return (b.done / b.need) * (st.actors.tall[b.type] ?? 1) * 0.8;
+      const n = w.node[Math.floor(y) * SIZE + Math.floor(x)] ?? 0; if (n && n !== N.wood && n !== N.fish && Math.hypot(x - Math.floor(x) - 0.5, y - Math.floor(y) - 0.5) < 0.4) return 0.46;
+      const t = st.flora.trunk(x, y, 0.22); return t && Math.hypot(t.x - x, t.z - y) < t.r + 0.035 ? 2.5 : 0;
+    },
+  };
+  /** Where somebody was drawn last, which is where a viewer sees them. */
+  spotOf(id: number) { return this.stage?.actors.spots.find((s) => s.id === id); }
+  /** Whoever stands under this point of the picture, or 0. */
+  person(cam: Camera, sx: number, sy: number): number {
+    if (!this.stage) return 0;
+    this.pose(cam); const eye = this.stage.cam.position, v = this.tmp; let best = 0, score = 1;
+    const px = (x: number, y: number, z: number): [number, number, number] => { v.set(x, y, z).project(this.stage!.cam); return [((v.x + 1) / 2) * this.width, ((1 - v.y) / 2) * this.height, v.z]; };
+    for (const s of this.stage.actors.spots) {
+      const [ax, ay, az] = px(s.x, s.up + s.size * 0.05, s.y), [bx, by] = px(s.x, s.up + s.size, s.y); if (az >= 1 || az <= -1) continue;
+      const tall = Math.hypot(bx - ax, by - ay), t = Math.max(0, Math.min(1, ((sx - ax) * (bx - ax) + (sy - ay) * (by - ay)) / Math.max(1, tall * tall))), off = Math.hypot(sx - ax - (bx - ax) * t, sy - ay - (by - ay) * t), room = Math.max(9, tall * 0.3);
+      // Of several people under the pointer, the nearest one is meant.
+      const q = off / room + 0.02 * Math.min(20, Math.hypot(s.x - eye.x, s.up - eye.y, s.y - eye.z)) * 0.1; if (off < room && q < score) { score = q; best = s.id; }
+    }
+    return best;
   }
   toWorld(cam: Camera, sx: number, sy: number): [number, number] {
     if (!this.stage) return [(sx - this.width / 2) / cam.z + cam.x, (sy - this.height / 2) / cam.z + cam.y];
@@ -129,9 +181,9 @@ export class Renderer {
     this.pose(cam);
     return firstMet(this.stage.cam.position, { x, y: footing(this.land, x, y), z: y }, (a, b) => footing(this.land!, a, b), high) ?? [x, y];
   }
-  toScreen(cam: Camera, x: number, y: number): [number, number] {
+  toScreen(cam: Camera, x: number, y: number, up = 0): [number, number] {
     if (!this.stage) return [(x - cam.x) * cam.z + this.width / 2, (y - cam.y) * cam.z + this.height / 2];
-    this.pose(cam); const [a, b] = this.project(x, y); return [a, b];
+    this.pose(cam); const [a, b] = this.project(x, y, up); return [a, b];
   }
   private project = (x: number, y: number, lift = 0): [number, number, boolean] => {
     const v = this.tmp.set(x, (this.land ? footing(this.land, x, y) : 0) + lift, y).project(this.stage!.cam);
@@ -159,24 +211,29 @@ export class Renderer {
     if (!this.prepare(w)) return;
     if (!this.stage) return this.plain(cam, s);
     const st = this.stage, clock = (now - this.start) / 1000;
-    this.tune(dt); this.fitSize();
-    const { d, y } = this.pose(cam), eye = st.cam.position, focal = this.height / (2 * TAN);
+    if (!document.hidden) this.pace.step(dt); this.fitSize(); const rung = this.pace.rung;
+    const { d, y, z, k } = this.pose(cam), eye = st.cam.position, focal = this.height / (2 * Math.tan((st.cam.fov * Math.PI) / 360));
     st.sky.set((dayPhase(w.tick + s.frac) + 0.02) % 1, season(w.tick + s.frac), this.rain ?? Heavens.shower((w.tick + s.frac) / TPS)); st.weather.aim(st.cam, d);
     shared.uTime.value = s.calm ? clock * 0.25 : clock; shared.uWind.value = s.calm ? 0.25 : 1; shared.uEye.value.copy(eye); shared.uShroud.value = s.eyes >= 0 ? 1 : 0;
-    shared.uHaze.value = (0.30 - 0.18 * smooth(30, 110, d)) / (d + 30);
+    // Eyes get used to the shade of a wood.
+    if (k > 0) this.dim += (st.flora!.depth(eye.x, eye.z) - this.dim) * (1 - Math.exp(-dt * 1.4)); shared.uNear.value = k; const to = cam.walk?.to; shared.uFocus.value.set(to?.x ?? 0, to?.up ?? 0, to?.y ?? 0, to && k > 0.6 ? to.room : 0); shared.uHaze.value = ((0.30 - 0.18 * smooth(30, 110, d)) / (d + 30)) * (1 - 0.45 * k);
     const ring = ringAt(w.blight, w.tick + s.frac); shared.uRing.value.set(ring.x, ring.y, w.tick >= (w.blight[0]?.from ?? 1e9) ? ring.r : 0);
-    st.sky.aim(this.tmp.set(cam.x, y, cam.y).lerp(new THREE.Vector3(eye.x, y, eye.z), 0.08).clone(), Math.max(9, Math.min(120, (this.width / cam.z) * 0.62 + 4)));
+    // Among people the shadows gather close ahead, sharp enough for fingers and spokes.
+    const wide = Math.max(9, Math.min(120, (this.width / cam.z) * 0.62 + 4)), ahead = st.cam.getWorldDirection(new THREE.Vector3()), low = this.spot.clone().addScaledVector(ahead.setY(0).normalize(), 5.5);
+    st.sky.aim(this.tmp.set(cam.x, y, cam.y).lerp(new THREE.Vector3(eye.x, y, eye.z), 0.08).lerp(low, k).clone(), wide + ((rung.crisp ? 9 : 7) - wide) * k, k > 0.5, k > 0.5 && rung.crisp ? 4096 : 2048);
     if (Math.abs(w.tick - this.lastSync) > TPS) { this.lastSync = w.tick; st.flora!.sync(w); }
     this.paint(w, s.eyes, dt);
-    st.ground!.detail(eye, focal); st.flora!.detail(eye, focal, this.quality === "uhd" ? 1.35 : this.scale < 0.6 ? 0.6 : 1);
+    st.ground!.detail(eye, focal); st.flora!.detail(eye, focal, this.quality === "uhd" ? 1.35 : 0.6 + rung.lush * 0.4); st.turf!.aim(focal, k, rung.lush);
     const vis = s.eyes >= 0 ? w.vis[s.eyes] : null;
     const sees = (u: Unit) => s.eyes < 0 || u.owner === s.eyes || (vis![Math.floor(u.y) * SIZE + Math.floor(u.x)] === 2 && !u.hidden);
     const lit = (b: Building) => { for (let j = b.y; j < b.y + b.h; j++) for (let i = b.x; i < b.x + b.w; i++) if (vis![j * SIZE + i] === 2) return true; return false; };
-    st.actors.update({ world: w, frac: s.frac, eyes: s.eyes, ghosted: (u) => u.hidden, sees, lit, zoom: cam.z, calm: !!s.calm }, st.land!, dt, eye);
-    const map = st.gl.shadowMap; map.autoUpdate = false; map.needsUpdate = this.lean < 2 || this.count++ % (this.lean === 2 ? 3 : 8) === 0;
-    st.finish.glow = this.lean < 1; if (this.lean > 2) st.weather.mesh.visible = false;
-    st.finish.rich = this.quality === "uhd" || this.scale > 0.6; st.finish.render(st.gl, st.scene, st.cam, st.sky.exposure, Math.max(0.55, 14 / cam.z), st.sky.sun);
-    this.over.draw(this.width, this.height, this.dpr, cam.z, s, this.project, Actors.folk(cam.z), sees, lit, clock);
+    st.actors.update({ world: w, frac: s.frac, eyes: s.eyes, ghosted: (u) => u.hidden, sees, lit, zoom: z, calm: !!s.calm, focal, faces: rung.people, lush: k > 0.5 ? rung.lush : 0, trunk: (x, y) => st.flora!.trunk(x, y) }, st.land!, dt, eye);
+    const map = st.gl.shadowMap; map.autoUpdate = false; map.needsUpdate = this.count++ % rung.shadows === 0;
+    st.finish.glow = rung.air; if (this.pace.at > 4) st.weather.mesh.visible = false;
+    st.finish.rich = this.quality === "uhd" || rung.shade; st.finish.render(st.gl, st.scene, st.cam, st.sky.exposure * (1 + this.dim * 0.95 * k), Math.max(0.55, 14 / cam.z) * (1 - k) + 0.2 * k, st.sky.sun);
+    this.world = w;
+    // Down among people the world speaks for itself: no names, bars or lines over it.
+    if (k > 0.3) this.over.wipe(this.width, this.height, this.dpr); else this.over.draw(this.width, this.height, this.dpr, cam.z, s, this.project, Actors.folk(cam.z), sees, lit, clock);
   }
 
   /** Roads, worn ground, sight and firelight, eased so that nothing pops. */
@@ -195,19 +252,8 @@ export class Renderer {
   }
   private want = new Float32Array(SIZE * SIZE * 4); private wantAt = -1; private firstPaint = true;
 
-  /** Hold a smooth pace by drawing fewer pixels when the machine struggles. */
-  private tune(dt: number) {
-    if (document.hidden || dt <= 0) return;
-    this.frames++; this.spent += dt;
-    if (this.frames < 40) return;
-    const ms = (this.spent / this.frames) * 1000; this.frames = 0; this.spent = 0;
-    const floor = this.quality === "uhd" ? 0.75 : 0.42;
-    if (ms > 27) { this.scale = Math.max(floor, this.scale * 0.84); this.slow++; } else if (ms < 17.5 && this.scale < 1 && this.slow < 6) this.scale = Math.min(1, this.scale * 1.08);
-    // Fewer pixels were not enough: do without light in the air, then let shadows lag, then thin the weather out.
-    if (this.scale <= floor + 0.01 && ms > 30) this.lean = Math.min(3, this.lean + 1); else if (ms < 15 && this.lean && this.slow < 6) this.lean--;
-  }
   private fitSize() {
-    const cap = (this.quality === "hd" ? 1080 : 2160) / Math.max(1, Math.min(this.height, this.width * 0.5625) * this.dpr), r = this.dpr * Math.min(1, cap) * Math.round(this.scale * 20) / 20, w = Math.max(2, Math.round(this.width * r)), h = Math.max(2, Math.round(this.height * r)), key = `${w}x${h}`;
+    const cap = (this.quality === "hd" ? 1080 : 2160) / Math.max(1, Math.min(this.height, this.width * 0.5625) * this.dpr), r = this.dpr * Math.min(1, cap) * sharpness(this.pace.rung, this.dpr, this.quality === "uhd"), w = Math.max(2, Math.round(this.width * r)), h = Math.max(2, Math.round(this.height * r)), key = `${w}x${h}`;
     if (key === this.sized) return; this.sized = key;
     this.stage!.gl.setSize(w, h, false); this.stage!.finish.size(w, h);
   }

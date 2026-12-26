@@ -168,12 +168,12 @@ export class MatchHost {
     if (guest) {
       const { x, y } = this.sim.w.starts[p];
       const commands = d.commands.filter((c) => TOWN.has(c.do) || (c.do === "attack" && Math.abs(c.x - x) + Math.abs(c.y - y) < 32));
-      if (commands.length) this.submit(p, { by: "steward", seen: this.tick, latencyMs: 0, intent: d.intent, expect: d.expect, thoughts: d.thoughts, commands });
+      if (commands.length) this.submit(p, { by: "steward", seen: this.tick, latencyMs: 0, intent: d.intent, expect: d.expect, plan: d.plan, thoughts: d.thoughts, commands });
       return;
     }
     // A bot thinks every six seconds; only moments when it did or changed something go on record.
     if (!d.commands.length && d.intent === l.intent) { l.tick = this.tick; l.results = []; return; }
-    this.submit(p, { seen: this.tick, latencyMs: 0, intent: d.intent, expect: d.expect, thoughts: d.thoughts, commands: d.commands });
+    this.submit(p, { seen: this.tick, latencyMs: 0, intent: d.intent, expect: d.expect, plan: d.plan, thoughts: d.thoughts, commands: d.commands });
   }
 
   submit(p: number, d: Draft): DecisionRecord {
@@ -236,7 +236,7 @@ export class MatchHost {
     if (!g || this.over || !this.sim.w.players[p].alive) return [];
     if (this.last[p].calls > 4000) return ["You have given more orders than one battle allows."];
     g.acted = this.tick;
-    const rec = this.submit(p, { seen: g.seen, latencyMs, intent: clean(a.intent, 160), expect: clean(a.expect, 240), thoughts: clean(a.reasoning, 1400), commands: a.commands });
+    const rec = this.submit(p, { seen: g.seen, latencyMs, intent: clean(a.intent, 160), expect: clean(a.expect, 240), plan: clean(a.plan, 280), thoughts: clean(a.reasoning, 1400), commands: this.answered(p, a, g.seen) });
     if (g.report) this.hooks.saw?.(rec.id, g.report);
     this.last[p].results.push(...a.rejected);
     return this.last[p].results;
@@ -247,13 +247,18 @@ export class MatchHost {
     this.submit(p, { seen: this.tick, latencyMs: 0, intent: "", expect: "", thoughts: "", commands });
   }
 
-  /** Advice from the person who seated a model. It goes on record, and the seat looks up at once. */
+  /** Words from the person who seated a model or brought an AI of their own. They go on record, and the seat looks up at once. */
   counsel(p: number, said: string): boolean {
     const text = said.replace(/\s+/g, " ").trim().slice(0, COUNSEL_MAX);
-    if (!text || this.over || (this.config.seats[p]?.kind !== "model" && !this.hired.has(p)) || !this.sim.w.players[p].alive) return false;
+    if (!text || this.over || (this.config.seats[p]?.kind !== "model" && !this.guests.has(p)) || !this.sim.w.players[p].alive) return false;
     this.submit(p, { by: "commander", seen: this.tick, latencyMs: 0, intent: "", expect: "", thoughts: "", commands: [{ do: "counsel", text }] });
     this.alert(p, 2);
     return true;
+  }
+
+  /** An answer to the commander counts only while a question it could have read is waiting. */
+  private answered(p: number, a: ParsedReply, seen: number): Command[] {
+    return a.reply && this.sim.w.players[p].counsel.some((c) => !c.done && c.tick <= seen) ? [{ do: "reply", text: a.reply }, ...a.commands] : a.commands;
   }
 
   // ---- attention
@@ -342,8 +347,8 @@ export class MatchHost {
         draft.tokensIn = r.tokensIn;
         draft.tokensOut = r.tokensOut;
         const a = parseReply(r.text);
-        Object.assign(draft, { intent: a.intent, expect: a.expect, thoughts: a.reasoning, commands: a.commands, notes: a.notes });
-        if (a.reply && w.players[p].counsel.some((c) => !c.done && c.tick <= seen)) draft.commands = [{ do: "reply", text: a.reply }, ...a.commands];
+        Object.assign(draft, { intent: a.intent, expect: a.expect, plan: a.plan, thoughts: a.reasoning, commands: a.commands, notes: a.notes });
+        draft.commands = this.answered(p, a, seen);
         if (r.thinking) draft.thinking = r.thinking.slice(0, 6000);
         l.notes = a.notes || l.notes;
         rejected = a.rejected;

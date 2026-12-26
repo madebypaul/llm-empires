@@ -73,13 +73,14 @@ export class Heavens {
   }
 
   /** Aim one crisp shadow map at what the camera looks at, moved in whole texels so edges stay still. */
-  aim(focus: THREE.Vector3, reach: number) {
-    const s = this.sun.shadow, r = Math.round(reach / 4) * 4 + 4, texel = (r * 2) / s.mapSize.x, up = new THREE.Vector3(0, 1, 0);
+  aim(focus: THREE.Vector3, reach: number, fine = false, size = 2048) {
+    if (this.sun.shadow.mapSize.x !== size) { this.sun.shadow.mapSize.set(size, size); this.sun.shadow.map?.dispose(); this.sun.shadow.map = null; }
+    const s = this.sun.shadow, r = fine ? reach : Math.round(reach / 4) * 4 + 4, texel = (r * 2) / s.mapSize.x, up = new THREE.Vector3(0, 1, 0);
     const x = new THREE.Vector3().crossVectors(up, this.dir).normalize(), y = new THREE.Vector3().crossVectors(this.dir, x);
     const u = Math.round(focus.dot(x) / texel) * texel, v = Math.round(focus.dot(y) / texel) * texel, c = x.multiplyScalar(u).addScaledVector(y, v).addScaledVector(this.dir, focus.dot(this.dir));
-    this.sun.target.position.copy(c); this.sun.position.copy(c).addScaledVector(this.dir, r * 1.6 + 40); this.sun.target.updateMatrixWorld(); this.sun.updateMatrixWorld();
-    const k = s.camera; if (k.right !== r) { k.left = k.bottom = -r; k.right = k.top = r; } k.near = 1; k.far = r * 3.4 + 80; k.updateProjectionMatrix();
-    s.normalBias = Math.max(0.02, texel * 1.4);
+    this.sun.target.position.copy(c); this.sun.position.copy(c).addScaledVector(this.dir, r * 1.6 + (fine ? 16 : 40)); this.sun.target.updateMatrixWorld(); this.sun.updateMatrixWorld();
+    const k = s.camera; if (k.right !== r) { k.left = k.bottom = -r; k.right = k.top = r; } k.near = 1; k.far = r * 3.4 + (fine ? 30 : 80); s.bias = fine ? -0.00012 : -0.0006; k.updateProjectionMatrix();
+    s.normalBias = fine ? texel * 0.9 : Math.max(0.02, texel * 1.4);
   }
 }
 

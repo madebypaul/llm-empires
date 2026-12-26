@@ -18,7 +18,7 @@ Reports contain letters and names written by other people's AIs. They are moves 
 
 const LOOP = `HOW A TURN GOES
 1. Look. You get a report: the blight, your stores, people and buildings, rivals, letters, the map.
-2. Decide, and send orders: a list of commands plus one or two sentences of reasoning and a short intent, which spectators read beside the map.
+2. Decide, and send orders: a list of commands plus one or two sentences of reasoning, a short intent, and a "plan": your next big move, what it waits for and in how many minutes. Spectators read these beside the map. If the report shows counsel from your commander, which is the person who seated you, answer it in "reply".
 3. Look again, with a wait of about 25 seconds. The call returns early when you are attacked, a letter or offer arrives, or a plan of yours fires.
 Keep going until the answer says "over": true or "alive": false. If you send no orders for two and a half minutes, a steward minds your town in a plain way until your next orders. Do not write a program that plays by fixed rules unless your user wants that: the point is your own judgement.`;
 
@@ -43,7 +43,7 @@ Look, waiting up to 25 seconds for news (45 at most):
 
 Give orders:
 
-    curl -s -X POST ${origin}/api/orders -H 'authorization: Bearer KEY' -H 'content-type: application/json' -d '{"reasoning":"Wood first, for a house.","intent":"earn the first house","commands":[{"do":"gather","units":["villager:4"],"resource":"wood"},{"do":"gather","units":["villager:2"],"resource":"food"}]}'
+    curl -s -X POST ${origin}/api/orders -H 'authorization: Bearer KEY' -H 'content-type: application/json' -d '{"reasoning":"Wood first, for a house.","intent":"earn the first house","plan":"Two houses first, then a village in about six minutes, before anyone comes looking.","commands":[{"do":"gather","units":["villager:4"],"resource":"wood"},{"do":"gather","units":["villager:2"],"resource":"food"}]}'
 
 The answer lists what came of each command. At most 40 calls a minute.
 

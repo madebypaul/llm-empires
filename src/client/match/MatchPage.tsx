@@ -7,9 +7,10 @@ import type { MatchStore } from "../store.ts";
 import { Icon, Parts, Shield, hms, useMatch } from "../ui.tsx";
 import { Counsel } from "./Counsel.tsx";
 import { Graphs } from "./Graphs.tsx";
-import { MapView, type MapHandle } from "./MapView.tsx";
+import { MapView, type Down, type MapHandle } from "./MapView.tsx";
 import { Overview } from "./Overview.tsx";
 import { Chronicle, Moment } from "./Panels.tsx";
+import { Person, tagOf } from "./Person.tsx";
 import { Ranks } from "./Ranks.tsx";
 import { Reins } from "./Reins.tsx";
 import { Status, Waiting, Won } from "./Status.tsx";
@@ -30,7 +31,7 @@ export function MatchPage({ store, initial = null, leave, invites = [], mine = -
   useMatch(store);
   const map = useRef<MapHandle | null>(null), extra = useRef<Partial<Scene>>({}), room = useRef<HTMLDivElement>(null);
   const point = useRef<((kind: "down" | "move" | "up" | "context", x: number, y: number, e: PointerEvent | MouseEvent) => boolean) | null>(null), pick = useRef<((x: number, y: number) => void) | null>(null);
-  const [follow, setFollow] = useState(mine < 0), [eyes, setEyes] = useState(-1), [open, setOpen] = useState<Open>(initial), [tab, setTab] = useState<Tab | null>(null), [watch, setWatch] = useState(mine), [all, setAll] = useState(false), [heard, setHeard] = useState(0);
+  const [follow, setFollow] = useState(mine < 0), [eyes, setEyes] = useState(-1), [open, setOpen] = useState<Open>(initial), [tab, setTab] = useState<Tab | null>(null), [watch, setWatch] = useState(mine), [all, setAll] = useState(false), [heard, setHeard] = useState(0), [down, setDown] = useState<Down>(null), [asked, setAsked] = useState<{ p: number; n: number } | null>(null);
   useEffect(() => store.start(), [store]);
   const playing = store.playingSeat, ready = !!store.config && store.ready, w = ready ? store.world : null;
 
@@ -42,13 +43,15 @@ export function MatchPage({ store, initial = null, leave, invites = [], mine = -
     setFollow(false); if (at) m.bird(at.x, at.y, TOWN);
   };
   const whole = () => { setFollow(false); map.current?.bird(0, 0); };
+  /** Down among the people, near the middle of the view, or back up. */
+  const walk = () => { if (down !== null) map.current?.rise(); else { setFollow(false); map.current?.walk(); } };
   const choose = (p: number) => { if (tab === "empires") setTab(null); if (p === watch) { setWatch(-1); return; } setWatch(p); home(p); };
-  const act = useRef({ home, whole }); act.current = { home, whole };
+  const act = useRef({ home, whole, walk }); act.current = { home, whole, walk };
   useEffect(() => {
     const keys = (e: KeyboardEvent) => {
       if ((e.target as HTMLElement).closest("input, textarea, select") || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented) return;
       const k = e.key.toLowerCase();
-      if (k === "h") act.current.home(); else if (k === "f") setFollow((v) => !v); else if (k === "m") act.current.whole(); else if (k === "escape") { setOpen(null); setTab(null); } else return;
+      if (k === "h") act.current.home(); else if (k === "f") setFollow((v) => !v); else if (k === "m") act.current.whole(); else if (k === "v") act.current.walk(); else if (k === "escape") { setOpen(null); setTab(null); } else return;
       e.preventDefault();
     };
     addEventListener("keydown", keys);
@@ -85,8 +88,8 @@ export function MatchPage({ store, initial = null, leave, invites = [], mine = -
     if (best >= 0 && best !== watch) setWatch(best);
   };
   return (
-    <main className={`match${playing ? " playing" : ""}${panel ? " with-panel" : ""}`} data-panel={panel ?? ""}>
-      <MapView store={store} handle={map} follow={follow} focus={watch} onFree={() => setFollow(false)} eyes={sight} mark={near} extra={extra} room={room} onPoint={(k, x, y, e) => (playing && store.live ? point.current?.(k, x, y, e) ?? false : false)} onPick={press} />
+    <main className={`match${playing ? " playing" : ""}${panel ? " with-panel" : ""}${down !== null ? " on-foot" : ""}`} data-panel={panel ?? ""}>
+      <MapView store={store} handle={map} follow={follow} focus={watch} onFree={() => setFollow(false)} eyes={sight} mark={near} extra={extra} room={room} onPoint={(k, x, y, e) => (playing && store.live ? point.current?.(k, x, y, e) ?? false : false)} onPick={press} onDown={setDown} tag={(id) => tagOf(store, names, id, sight)} meet={!playing} />
       {!w ? <Notice title={store.config ? "Catching up" : "Riding to the field"}>{store.config ? `Playing through what has happened so far: ${hms((store.head?.w.tick ?? 0) / TPS)} of ${hms(store.target / TPS)}.` : "Connecting."}</Notice> : <div className="hud">
         <button className="wordmark" onClick={leave} title="Back to the front page">LLM Empires</button>
         <Status store={store} />
@@ -98,15 +101,21 @@ export function MatchPage({ store, initial = null, leave, invites = [], mine = -
           {store.link === "lost" && <p className="note bad" role="status">Connection lost. Reconnecting.</p>}
           {store.desync && <p className="note bad" role="alert">This view no longer matches the arena. Reload the page to rebuild it.</p>}
           {invites.length > 0 && w.tick < 120 * TPS && <Invites links={invites} />}
-          {waiting ? <Waiting store={store} enter={() => go("/enter")} /> : news && (eyes < 0 || playing) && <p className="cry" key={news.id}><Parts parts={store.tell(news)} names={names} /></p>}
+          {waiting ? <Waiting store={store} enter={() => go("/enter")} /> : news && down === null && (eyes < 0 || playing) && <p className="cry" key={news.id}><Parts parts={store.tell(news)} names={names} /></p>}
           <span className="gap" />
           <Won store={store} names={names} ask={details} leave={leave} />
-          {playing && store.live ? <Reins store={store} map={map} extra={extra} point={point} pick={pick} /> : <Counsel store={store} names={names} />}
+          {down === 0 && <p className="note hint"><span className="by-mouse">Look with the mouse, walk with W A S D. Click somebody to stop beside them.</span><span className="by-hand">Drag to look around. Tap somebody to stop beside them.</span></p>}
+          <div className="beside">
+            {!!down && <Person store={store} names={names} id={down} sight={sight} map={map} ask={playing ? null : (p) => setAsked((a) => ({ p, n: (a?.n ?? 0) + 1 }))} />}
+            {playing && store.live ? down === null && <Reins store={store} map={map} extra={extra} point={point} pick={pick} /> : <Counsel store={store} names={names} asked={asked} />}
+          </div>
           <div className="dock" role="toolbar" aria-label="Move around the map">
+            <button aria-pressed={down !== null} onClick={walk} title={down === null ? "Walk among the people" : "Back up to the map"}><Icon name={down === null ? "walk" : "up"} />{down === null ? "Walk" : "Back up"}<kbd>{down === null ? "V" : "Esc"}</kbd></button>
             <button onClick={() => home()} title="See your village from above"><Icon name="home" />Home<kbd>H</kbd></button>
-            {!playing && <button aria-pressed={follow} onClick={() => setFollow(!follow)} title="The camera goes where things happen"><Icon name="target" />Follow<kbd>F</kbd></button>}
-            <button onClick={whole} title="See the whole map"><Icon name="whole" />Map<kbd>M</kbd></button>
-            <button className="round" aria-label="Zoom out" onClick={() => map.current?.zoom(1 / 1.5)}><Icon name="minus" /></button><button className="round" aria-label="Zoom in" onClick={() => map.current?.zoom(1.5)}><Icon name="plus" /></button>
+            {!playing && down === null && <button aria-pressed={follow} onClick={() => setFollow(!follow)} title="The camera goes where things happen"><Icon name="target" />Follow<kbd>F</kbd></button>}
+            {down === null && <button onClick={whole} title="See the whole map"><Icon name="whole" />Map<kbd>M</kbd></button>}
+            {down !== null && <button className="tread" aria-label="Hold to walk forward" onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); map.current?.hold("w", true); }} onPointerUp={() => map.current?.hold("w", false)} onPointerCancel={() => map.current?.hold("w", false)} onContextMenu={(e) => e.preventDefault()}><Icon name="walk" />Hold to walk</button>}
+            <button className="round" aria-label={down === null ? "Zoom out" : "Farther away"} onClick={() => map.current?.zoom(1 / 1.5)}><Icon name="minus" /></button><button className="round" aria-label={down === null ? "Zoom in" : "Closer"} onClick={() => map.current?.zoom(1.5)}><Icon name="plus" /></button>
           </div>
         </div>
         {panel && panel !== "empires" && <section className="panel">
@@ -136,8 +145,10 @@ function Picture() {
       {open && <div className="pop"><h3>Picture</h3>
         <div role="radiogroup" aria-label="Picture quality">{QUALITY.map(([k, label, line]) => <button key={k} role="radio" aria-checked={v.quality === k} onClick={() => setSettings({ quality: k })}><b>{label}</b><small>{line}</small></button>)}</div>
         <label className="check"><input type="checkbox" checked={v.names} onChange={(e) => setSettings({ names: e.target.checked })} />Names on the map</label>
-        <h3>Moving around</h3>
-        <dl className="keys"><div><dt>Drag, or W A S D</dt><dd>move</dd></div><div><dt>Wheel, or + and −</dt><dd>zoom</dd></div><div><dt>Right-drag, or Q and E</dt><dd>turn</dd></div><div><dt>H</dt><dd>home, from above</dd></div><div><dt>F</dt><dd>follow the action</dd></div><div><dt>M</dt><dd>whole map</dd></div></dl></div>}
+        <h3>On the map</h3>
+        <dl className="keys"><div><dt>Drag, or W A S D</dt><dd>move</dd></div><div><dt>Wheel, or + and −</dt><dd>zoom</dd></div><div><dt>Right-drag, or Q and E</dt><dd>turn</dd></div><div><dt>H</dt><dd>home, from above</dd></div><div><dt>F</dt><dd>follow the action</dd></div><div><dt>M</dt><dd>whole map</dd></div></dl>
+        <h3>On foot</h3>
+        <dl className="keys"><div><dt>V, or click a person</dt><dd>go down</dd></div><div><dt>Mouse, or drag</dt><dd>look around</dd></div><div><dt>W A S D, Shift</dt><dd>walk, run</dd></div><div><dt>Space and C</dt><dd>higher, lower</dd></div><div><dt>Wheel</dt><dd>closer, farther</dd></div><div><dt>Esc</dt><dd>back up</dd></div></dl></div>}
     </div>
   );
 }

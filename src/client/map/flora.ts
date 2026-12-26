@@ -9,9 +9,9 @@ const PATCH = 16;
 
 const SWAY = /* glsl */ `vec3 swayed(vec3 t, float h) { float bend = h * h * 0.013 * uWind, gust = n1(iSpot.xz * 0.02 + vec2(uTime * 0.045, uTime * 0.018)) - 0.3; t.x += bend * (gust * 3.0 + sin(uTime * 1.1 + iSpot.x * 1.9 + h * 1.2) * 0.6) * iLook.w; t.z += bend * (gust + sin(uTime * 0.9 + iSpot.z * 2.3) * 0.5) * iLook.w; return t; }`;
 const VERT = {
-  vPars: `attribute vec4 aSheet, iSpot, iLook; varying vec4 vSheet, vLook; varying vec3 vLn; ${SWAY}`,
+  vPars: `attribute vec4 aSheet, iSpot, iLook; varying vec4 vSheet, vLook; varying vec3 vLn; varying float vFoot; ${SWAY}`,
   vNormal: `float ca = cos(iLook.x), sa = sin(iLook.x); mat3 turn = mat3(ca, 0.0, -sa, 0.0, 1.0, 0.0, sa, 0.0, ca); objectNormal = turn * normal; vLn = objectNormal;`,
-  vMain: `vSheet = aSheet; vLook = iLook; transformed = iSpot.xyz + swayed(turn * position, position.y) * iSpot.w;`,
+  vMain: `vSheet = aSheet; vLook = iLook; vFoot = iSpot.y; float low = iLook.z > 1.5 ? 1.0 - uNear * smoothstep(17.0, 7.0, distance(iSpot.xz, uEye.xz)) * (iLook.z > 2.42 ? 0.45 : 0.68) : 1.0; transformed = iSpot.xyz + swayed(turn * position, position.y) * iSpot.w * vec3(mix(low, 1.0, 0.25), low, mix(low, 1.0, 0.25));`,
 };
 /** A picture of the tree that always faces the viewer, or the sun when it casts its shadow. */
 const FAR = (shadow: boolean) => ({
@@ -47,6 +47,15 @@ interface Plot { x: number; z: number; lists: Record<List, Spot[]>; mesh: Partia
 let film: { sheet: THREE.DataTexture; shapes: Record<List, THREE.BufferGeometry>; pictures: Pictures } | null = null;
 
 /** Woods, meadows, reeds and boulders. Trees stand while their tile still has timber, and leave stumps. */
+/** Bark for an eye beside the trunk: long ridges with dark cracks between them. */
+const BARK = /* glsl */ `
+  varying float vFoot;
+  vec2 barkOn(vec3 wp, vec3 vn) { vec3 wn = (vec4(vn, 0.0) * viewMatrix).xyz; return vec2(abs(wn.x) > abs(wn.z) ? wp.z : wp.x, wp.y); }
+  float cracks(vec2 q) { q.x += (n1(q * vec2(3.0, 2.2)) - 0.5) * 0.05; float a = abs(n1(q * vec2(11.0, 1.15)) * 2.0 - 1.0), b = abs(n1(q * vec2(27.0, 3.4) + 0.4) * 2.0 - 1.0); return smoothstep(0.0, 0.5, a) * 0.66 + smoothstep(0.0, 0.6, b) * 0.34; }`;
+
+/** Half the width of a trunk at the height of a person's hands, for a tree of size 1. */
+const GIRTH: Partial<Record<List, number>> = { oak: 0.125, beech: 0.1, birch: 0.056, spruce: 0.07, pine: 0.08 };
+
 export class Flora {
   readonly group = new THREE.Group();
   private plots: Plot[] = [];
@@ -58,17 +67,19 @@ export class Flora {
     if (!film) { const sheet = leafSheet(), shapes = Object.fromEntries([...KINDS.map((k) => [k, shapeOf(k)] as const), ["grass", grassShape(2)], ["flowers", grassShape(3)], ["rock", rockShape()], ["stump", stumpShape()]]) as Record<List, THREE.BufferGeometry>; film = { sheet, shapes, pictures: photograph(gl, sheet, KINDS.map((k) => shapes[k])) }; }
     const uniforms = { uSheet: { value: film.sheet }, uTone: { value: film.pictures.tone.texture }, uFacing: { value: film.pictures.normal.texture } };
     this.quad.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); this.quad.setAttribute("normal", new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], 3)); this.quad.setIndex([0, 1, 2, 0, 2, 3]);
-    const pars = `uniform sampler2D uSheet; varying vec4 vSheet, vLook; varying vec3 vLn; float leafOn; ${TINT}`, farPars = `uniform sampler2D uTone, uFacing; varying vec4 vLook; varying vec2 vPic; float leafOn; ${TINT}`;
+    const pars = `uniform sampler2D uSheet; varying vec4 vSheet, vLook; varying vec3 vLn; float leafOn; ${TINT} ${BARK}`, farPars = `uniform sampler2D uTone, uFacing; varying vec4 vLook; varying vec2 vPic; float leafOn; ${TINT}`;
     this.lit = patch(new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide, alphaToCoverage: true }), {
       ...VERT, key: "leaf", uniforms, fPars: pars,
-      fColor: /* glsl */ `leafOn = 0.0;
+      fColor: /* glsl */ `leafOn = 0.0; if (inTheWay(vWp, fract(vWp.x * 37.0 + vWp.y * 53.0))) discard;
         if (vSheet.z > 0.5 && (vSheet.z < 1.5 || (vSheet.z > 2.5 && vSheet.z < 3.5))) {
           vec4 lf = texture2D(uSheet, vSheet.xy); float la = (lf.a - 0.36) / max(fwidth(lf.a), 0.02) + 0.5; if (la < 0.05 || (vSheet.z < 1.5 && bare(lf.r, vLook))) discard; diffuseColor.a = clamp(la, 0.0, 1.0);
           if (vSheet.z > 2.5) { if (uSnow > 0.4 || uAutumn > 0.7) discard; diffuseColor.rgb = lf.rgb * lf.rgb * 0.85; } else { diffuseColor.rgb = leafy(lf.r, vLook.z > 1.5 ? 1.0 - vSheet.y : vSheet.w, 1.0, vLook, vWp); leafOn = 1.0; }
         } else if (vSheet.z > 3.5) diffuseColor.rgb = vec3(0.33, 0.235, 0.14) * (0.6 + 0.5 * sin(length(fract(vWp.xz) - 0.5) * 160.0) * 0.3 + n1(vWp.xz * 3.0) * 0.5);
         else if (vSheet.z > 1.5) { float g = n1(vWp.xz * 1.3 + vWp.y), q = n1(vWp.zx * 5.0 + vWp.y * 3.0); diffuseColor.rgb = mix(vec3(0.17, 0.15, 0.13), vec3(0.36, 0.32, 0.265), g * 0.7 + q * 0.4) * (0.45 + vSheet.w * 0.6); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.08, 0.095, 0.03), smoothstep(0.45, 0.75, g) * smoothstep(0.3, 0.9, vLn.y) * 0.8); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.56, 0.61, 0.70), smoothstep(0.4, 0.8, vLn.y) * smoothstep(0.35, 0.7, uSnow)); }
-        else diffuseColor.rgb = leafy(0.5, vSheet.w, 0.0, vLook, vWp);`,
-      fNormal: `if (vSheet.z > 0.5) normal = normalize(vNormal); if (vSheet.z > 1.5 && vSheet.z < 2.5) { vec2 rk = vWp.xz * 1.1 + vWp.y * 0.8; normal = normalize(normal + (viewMatrix * vec4((texture2D(uNoise, rk).gbr - 0.5) * 1.1 + (texture2D(uNoise, rk * 3.7).grb - 0.5) * 0.9, 0.0)).xyz); }`, fLight: THROUGH,
+        else { diffuseColor.rgb = leafy(0.5, vSheet.w, 0.0, vLook, vWp); float by = uNear * smoothstep(9.0, 4.0, distance(vWp, uEye));
+          if (by > 0.0) { bool birch = vLook.z > 0.1 && vLook.z < 0.5; vec2 q = barkOn(vWp, vNormal); float cr = birch ? 0.75 + 0.5 * n1(vec2(q.x * 4.0, q.y * 22.0)) : cracks(q); diffuseColor.rgb *= mix(1.0, 0.5 + cr * 1.15, by);
+            if (!birch) diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.082, 0.098, 0.036) * (0.4 + cr), by * smoothstep(0.56, 0.86, n1(q * 1.7) * 0.6 + n1(q * 7.0) * 0.3 + smoothstep(0.9, 0.0, vWp.y - vFoot) * 0.22) * 0.85); } }`,
+      fNormal: `if (vSheet.z > 0.5) normal = normalize(vNormal); else if (uNear > 0.0 && (vLook.z < 0.1 || vLook.z > 0.5)) { vec2 q = barkOn(vWp, vNormal); float e = 0.0045, c0 = cracks(q), by = uNear * smoothstep(7.0, 3.0, distance(vWp, uEye)); vec3 wn = (vec4(vNormal, 0.0) * viewMatrix).xyz, side = abs(wn.x) > abs(wn.z) ? vec3(0.0, 0.0, 1.0) : vec3(1.0, 0.0, 0.0); normal = normalize(normal + (viewMatrix * vec4((side * (c0 - cracks(q + vec2(e, 0.0))) + vec3(0.0, 1.0, 0.0) * (c0 - cracks(q + vec2(0.0, e)))) * 1.5 * by, 0.0)).xyz); } if (vSheet.z > 1.5 && vSheet.z < 2.5) { vec2 rk = vWp.xz * 1.1 + vWp.y * 0.8; normal = normalize(normal + (viewMatrix * vec4((texture2D(uNoise, rk).gbr - 0.5) * 1.1 + (texture2D(uNoise, rk * 3.7).grb - 0.5) * 0.9, 0.0)).xyz); }`, fLight: THROUGH,
     });
     this.dark = patch(new THREE.MeshDepthMaterial({ side: THREE.DoubleSide }), { ...VERT, key: "leaf", uniforms, fPars: pars, fColor: `if (vSheet.z > 0.5 && vSheet.z < 1.5) { vec4 lf = texture2D(uSheet, vSheet.xy); if (lf.a < 0.4 || bare(lf.r, vLook)) discard; }` }, true);
     this.farLit = patch(new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide, alphaToCoverage: true }), {
@@ -134,6 +145,20 @@ export class Flora {
     }
     let n = 0;
     for (const p of this.plots) if (p.dirty && n++ < 24) { this.plant(p); this.raise(p); }
+  }
+
+  /** The tree standing nearest to a spot, within `room` tiles, and how thick it is where an axe meets it. */
+  trunk(x: number, z: number, room = 1.1): { x: number; z: number; r: number } | null {
+    const n = Math.ceil(SPAN / PATCH), at = (v: number) => Math.max(0, Math.min(n - 1, Math.floor((v + RIM) / PATCH))); let best: Spot | null = null, thick = 0, d = room * room;
+    for (let j = at(z - room); j <= at(z + room); j++) for (let i = at(x - room); i <= at(x + room); i++) for (const k of KINDS) { const g = GIRTH[k]; if (g) for (const s of this.plots[j * n + i].lists[k]) { const q = (s.x - x) ** 2 + (s.z - z) ** 2; if (q < d) { d = q; best = s; thick = g * s.s; } } }
+    return best && { x: best.x, z: best.z, r: thick };
+  }
+
+  /** How deep in the wood a spot lies, 0 to 1. */
+  depth(x: number, z: number): number {
+    const n = Math.ceil(SPAN / PATCH), at = (v: number) => Math.max(0, Math.min(n - 1, Math.floor((v + RIM) / PATCH))); let c = 0;
+    for (let j = at(z - 2.4); j <= at(z + 2.4); j++) for (let i = at(x - 2.4); i <= at(x + 2.4); i++) for (const k of KINDS) if (GIRTH[k]) for (const s of this.plots[j * n + i].lists[k]) c += Math.max(0, 1 - Math.hypot(s.x - x, s.z - z) / 2.4);
+    return Math.min(1, c / 4.5);
   }
 
   detail(eye: THREE.Vector3, focal: number, rich: number) {

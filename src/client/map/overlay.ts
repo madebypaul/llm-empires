@@ -96,6 +96,8 @@ export class Overlay {
     if (s.voices !== false) this.voices(w, z, s, at, on, now);
   }
 
+  wipe(W: number, H: number, dpr: number) { this.c.setTransform(dpr, 0, 0, dpr, 0, 0); this.c.clearRect(0, 0, W, H); }
+
   private bar(x: number, y: number, w: number, k: number, color: string) {
     const c = this.c; c.fillStyle = `${SHADE}.66)`; c.beginPath(); c.roundRect(x - 1, y - 1, w + 2, 5, 2.5); c.fill();
     c.fillStyle = color; c.beginPath(); c.roundRect(x, y, Math.max(2, w * Math.max(0, Math.min(1, k))), 3, 1.5); c.fill();

@@ -76,6 +76,8 @@ export interface ParsedReply {
   reasoning: string;
   intent: string;
   expect: string;
+  /** Its next move, what that waits for, and when. */
+  plan: string;
   notes: string;
   /** The answer to its commander, when counsel was waiting. */
   reply: string;
@@ -132,5 +134,5 @@ export const parseReply = (text: string): ParsedReply => readReply(extractJson(t
 
 export function readReply(o: Record<string, unknown>): ParsedReply {
   const s = (k: string, n: number) => (typeof o[k] === "string" ? (o[k] as string).trim().slice(0, n) : "");
-  return { reasoning: s("reasoning", 1400), intent: s("intent", 160), expect: s("expect", 240), notes: s("notes", 900), reply: s("reply", 600), ...parseCommands(o.commands) };
+  return { reasoning: s("reasoning", 1400), intent: s("intent", 160), expect: s("expect", 240), plan: s("plan", 280), notes: s("notes", 900), reply: s("reply", 600), ...parseCommands(o.commands) };
 }

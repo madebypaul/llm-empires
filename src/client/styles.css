@@ -73,6 +73,9 @@ option, optgroup { background: #2b2030; color: var(--ink); }
 .veil p { font: 400 30px/1 var(--display); text-shadow: var(--glow); }
 .veil i { width: 190px; height: 3px; border-radius: 2px; background: linear-gradient(var(--gold), var(--gold)) no-repeat rgba(255, 248, 234, .3); background-size: calc(var(--k, 0) * 100%) 100%; }
 
+.who-tag { position: absolute; z-index: 1; left: 0; top: 0; padding: 4px 11px 5px; border-radius: 14px; background: var(--deep); font-weight: 600; font-size: 14px; white-space: nowrap; pointer-events: none; }
+.aim-dot { position: absolute; z-index: 1; left: 50%; top: 50%; width: 5px; height: 5px; margin: -2.5px; border-radius: 50%; background: rgba(255, 248, 234, .85); box-shadow: 0 0 0 1.5px rgba(20, 13, 26, .35); pointer-events: none; } .who-tag[hidden], .aim-dot[hidden] { display: none; }
+
 /* ---- over the land */
 .wordmark { font: 400 25px/1 var(--display); letter-spacing: .01em; color: var(--ink); text-decoration: none; text-shadow: var(--glow); white-space: nowrap; }
 .match { position: fixed; inset: 0; overflow: hidden; }
@@ -128,13 +131,29 @@ option, optgroup { background: #2b2030; color: var(--ink); }
 .cry { pointer-events: none; max-width: min(640px, 100%); padding: 14px 40px 18px; text-align: center; font: 400 28px/1.18 var(--display); text-wrap: balance; background: radial-gradient(closest-side, rgba(20, 13, 26, .6), rgba(20, 13, 26, .34) 60%, transparent); animation: rise .5s ease-out; }
 .cry .name { font-weight: 400; color: var(--gold); }
 
+/* ---- down among the people */
+.on-foot .ranks, .on-foot .beside > .pill { display: none; }
+.beside { display: contents; } .on-foot .beside { display: grid; gap: 10px; width: min(440px, 100%); }
+@media (min-width: 941px) { .on-foot .beside { position: absolute; left: 18px; bottom: 92px; width: 350px; } }
+@media (max-width: 940px) { .beside:has(.counsel) > .person { display: none; } .on-foot .counsel ol { max-height: 26dvh; } }
+.beside:has(.counsel) > .person > .btn, .on-foot .quick button:nth-child(n+3) { display: none; }
+@media (min-width: 941px) { .on-foot .counsel ol { max-height: clamp(110px, 100dvh - 470px, 340px); } }
+.hint { animation: rise .3s ease-out, gone .8s ease-in 14s forwards; } @keyframes gone { to { opacity: 0; } } .by-hand { display: none; } @media (pointer: coarse) { .by-hand { display: inline; } .by-mouse { display: none; } }
+.person { padding: 14px 16px 15px; border-radius: 20px; background: var(--deep); display: grid; gap: 10px; animation: rise .25s ease-out; }
+.person header { display: flex; align-items: center; gap: 11px; } .person header > div { flex: 1; min-width: 0; } .person header b { display: block; font: 400 24px/1.05 var(--display); } .person .now small { display: block; font-weight: 400; } .person small { color: var(--low); font-size: 13.5px; }
+.person .icon-btn { background: none; flex: none; } .flip svg { rotate: 180deg; }
+.person .now { font-size: 17px; font-weight: 600; line-height: 1.3; }
+.person blockquote { margin: 0; padding: 11px 15px 12px; border-radius: 16px 16px 16px 4px; background: rgba(255, 248, 234, .13); display: grid; gap: 6px; font-size: 15.5px; line-height: 1.42; } .person blockquote footer, .on-its-way { color: var(--low); font-size: 13.5px; }
+.person > .btn { justify-self: start; background: rgba(255, 248, 234, .14); } .person > .btn:hover { background: rgba(255, 248, 234, .24); }
+.tread { display: none !important; } @media (pointer: coarse) { .tread { display: inline-flex !important; touch-action: none; user-select: none; -webkit-user-select: none; } }
+
 .counsel { width: min(520px, 100%); padding: 13px 14px 14px; border-radius: 20px; background: var(--deep); display: grid; gap: 11px; text-shadow: none; animation: rise .2s ease-out; }
 .counsel header { display: flex; justify-content: space-between; align-items: center; gap: 10px; } .counsel header > b { display: flex; align-items: center; gap: 9px; font: 400 22px/1 var(--display); padding-left: 4px; }
 .counsel .icon-btn { background: none; }
 .counsel ol { display: grid; gap: 7px; max-height: 240px; overflow-y: auto; }
 .counsel li.q, .counsel li.a { display: flex; align-items: flex-end; gap: 8px; max-width: 90%; } .counsel li.q { justify-self: end; flex-direction: row-reverse; }
 .counsel li p { padding: 8px 13px 9px; border-radius: 15px 15px 15px 4px; background: rgba(255, 248, 234, .13); } .counsel li.q p { background: var(--ink); color: #2a1a20; border-radius: 15px 15px 4px 15px; }
-.counsel li time { font-size: 12.5px; } .counsel .wait p { color: var(--low); }
+.counsel li time { font-size: 12.5px; } .counsel li.plan { flex-direction: column; align-items: flex-start; gap: 4px; } .counsel li.plan time { padding-left: 4px; color: var(--low); } .counsel .wait p { color: var(--low); }
 .counsel form, .ask form, .desk .line { display: flex; gap: 8px; align-items: center; } .counsel input, .ask input, .desk .line input { flex: 1; }
 
 /* ---- the telling */

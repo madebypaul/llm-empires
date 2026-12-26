@@ -384,6 +384,8 @@ export interface DecisionRecord {
   intent: string;
   /** What it predicts will happen. */
   expect: string;
+  /** What it means to do next, what that waits for and when, for whoever asks. */
+  plan?: string;
   /** Its reasoning, in the words it chose for spectators. */
   thoughts: string;
   /** The provider's summary of the model's private thinking, when there is one. */

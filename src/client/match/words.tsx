@@ -68,6 +68,7 @@ export function Decision({ d, names, onSeek }: { d: DecisionRecord; names: strin
     <div className="decision" style={tint(d.player)}>
       <p className="who"><Shield p={d.player} size={16} /><Name p={d.player} names={names} /> <span>decided at <button className="link" onClick={() => onSeek(d.tick)}>{at(d.tick)}</button>{d.latencyMs > 900 ? `, after thinking for ${Math.round(d.latencyMs / 1000)} seconds` : ""}</span></p>
       {d.error ? <p>{d.error}</p> : d.intent || d.thoughts ? <blockquote>{stop(cap(d.intent))}{d.thoughts ? <span> {stop(cap(d.thoughts))}</span> : null}</blockquote> : <p className="plain">{orders(d).slice(0, 3).join(". ")}.</p>}
+      {d.plan && <p className="expect"><b>Next:</b> {d.plan}</p>}
       {d.expect && <p className="expect"><b>Predicted:</b> {stop(cap(d.expect))}</p>}
     </div>
   );

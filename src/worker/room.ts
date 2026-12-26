@@ -269,7 +269,7 @@ export class MatchRoom extends DurableObject<Env> {
     if (this.viewers.size >= MAX_VIEWERS) return Response.json({ error: "The stands are full." }, { status: 503 });
 
     const held = url.searchParams.getAll("key"), { seat, mine } = holding(this.host.config, this.keys, held);
-    for (const g of this.guests) if (g.model && held.includes(g.key)) mine.push(g.seat);
+    for (const g of this.guests) if (held.includes(g.key)) mine.push(g.seat);
     const [client, server] = Object.values(new WebSocketPair());
     server.accept();
     this.viewers.set(server, { seat, mine, spoke: [] });

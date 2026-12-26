@@ -3,9 +3,11 @@ import { BUILDINGS, SIZE, TPS, UNITS, isBoat } from "../../engine/rules.ts";
 import type { Building, Fx, Unit, World } from "../../engine/types.ts";
 import { N, T } from "../../engine/types.ts";
 import { COMMON, shared } from "./glsl.ts";
-import { BUILDS, Crowd, FOLK, HOUSES, PROPS, SMOKE, Shape, kitMaterials } from "./kit.ts";
+import { Grain } from "./grain.ts";
+import { BUILDS, Crowd, FOLK, HOUSES, PROPS, SMOKE, Shape, YARD, kitMaterials } from "./kit.ts";
 import { footing, heightAt, type Land } from "./land.ts";
 import { TINCTURES } from "./palette.ts";
+import { CLOSE, MOUNT, POSE, SADDLE, Throng, blend, cycle, personOf, poseOf, type Act, type Load, type Person, type Pose } from "./people.ts";
 
 /** Where the others of a band stand around the one the engine moves: sideways and forward, in tiles. */
 const FOOT: [number, number][] = [[0.21, -0.03], [-0.2, 0.02], [0.1, -0.23], [-0.11, -0.22], [0.02, 0.2]], HORSE: [number, number][] = [[0.36, -0.14], [-0.35, -0.12], [0.02, -0.5]];
@@ -52,18 +54,51 @@ class Puffs {
   }
 }
 
-interface Body { x: number; y: number; yaw: number; walk: number; stride: number; seen: number; men: number; wide: number }
-interface Shot { x: number; y: number; x2: number; y2: number; t: number; life: number; owner: number }
-interface Fallen { type: string; owner: number; x: number; y: number; yaw: number; at: number }
+interface Body {
+  x: number; y: number; yaw: number; walk: number; stride: number; seen: number; men: number; wide: number;
+  /** Close up, workers stand at the very thing they work on: how far that is from where the match has them. */
+  sx: number; sy: number;
+  /** Step phase of a jointed figure, how much of it is running, and the pose it was in when its work last changed. */
+  step: number; run: number; act: string; from: Pose; last: Pose; mix: number;
+}
+/** A person close enough to have a face, noted down until it is known who stands nearest. */
+interface Near { off: number; px: number; type: string; id: number; act: Act; tool: string; load: Load; blow: number; b: Body; phase: number; x: number; y: number; z: number; yaw: number; size: number; fall?: number; owner: number; solid: number; far: () => void; /** Draws what the person sits on. */ under?: () => void }
 
-export interface Show { world: World; frac: number; eyes: number; ghosted: (u: Unit) => boolean; sees: (u: Unit) => boolean; lit: (b: Building) => boolean; zoom: number; calm: boolean; aimed?: Set<number> }
+/** What a person's hands are at, and with what. */
+export function trade(u: Unit, moving: boolean): { act: Act; tool: string; load: Load } {
+  const o = u.order, fights = u.target > 0 && u.cd > 0;
+  if (u.type === "spearman") return { act: fights ? "spear" : moving ? "walk" : "guard", tool: "spear", load: "" };
+  if (MOUNT[u.type]) return { act: fights ? "lance" : "ride", tool: u.type === "knight" ? "spear" : fights ? "dagger" : "", load: "" };
+  if (u.type === "archer") return { act: fights ? "bow" : moving ? "walk" : "stand", tool: fights ? "arrow" : "", load: "" };
+  if (u.type === "thief") return u.loot ? { act: moving ? "walk" : "stand", tool: "", load: "loot" } : { act: fights ? "stab" : o.k === "steal" || o.k === "spy" || o.k === "sabotage" || u.hidden ? "skulk" : moving ? "walk" : "stand", tool: "dagger", load: "" };
+  if (o.k === "gather") {
+    const tool = o.farm ? "hoe" : o.res === "wood" ? "axe" : o.res === "food" ? "" : "pick";
+    if (o.back && u.carry >= 1) return { act: moving ? "walk" : "stand", tool, load: o.res === "wood" ? "logs" : o.res === "stone" ? "rocks" : o.res === "iron" ? "ore" : o.res === "gold" ? "nuggets" : u.id % 2 ? "fruit" : "sack" };
+    return { act: fights ? "chop" : moving ? "walk" : o.farm ? "hoe" : o.res === "wood" ? "chop" : o.res === "food" ? "pick" : "mine", tool: fights && !tool ? "hoe" : tool, load: "" };
+  }
+  if (o.k === "build") return { act: fights ? "chop" : moving ? "walk" : u.id % 3 ? "hammer" : "kneel", tool: "hammer", load: "" };
+  if (o.k === "pave" || o.k === "lay") return { act: moving ? "walk" : u.id % 2 ? "kneel" : "hoe", tool: u.id % 2 ? "hammer" : "hoe", load: "" };
+  return { act: fights ? "chop" : moving ? "walk" : "stand", tool: fights ? "axe" : "", load: "" };
+}
+/** On the screen a person at least this many pixels tall gets joints; at least that many, a fine face as well. */
+const JOINTED = 24, FACED = 150;
+interface Shot { x: number; y: number; x2: number; y2: number; t: number; life: number; owner: number }
+interface Fallen { type: string; owner: number; x: number; y: number; yaw: number; at: number; id: number }
+/** Where people work in a field, from the middle of its plot. */
+const PATCHES = [[-0.95, -0.8], [0.45, -0.9], [-0.25, -0.4], [0.95, -0.35], [-0.8, 0.15], [-0.35, -1.1], [0.35, -0.3]] as const;
+/** A blow seen from the time since the last one: out fast, back slowly. */
+const strike = (spent: number) => (spent > 0.86 ? (1 - spent) / 0.14 : Math.max(0, 1 - (0.86 - spent) / 0.3) ** 2);
+
+export interface Show { world: World; frac: number; eyes: number; ghosted: (u: Unit) => boolean; sees: (u: Unit) => boolean; lit: (b: Building) => boolean; zoom: number; calm: boolean; aimed?: Set<number>; /** Pixels that one tile takes at a distance of one tile. */ focal: number; /** How many people may be drawn in full. */ faces: number; /** How thick grass and grain stand around an eye on the ground; 0 up on the map. */ lush: number; trunk: (x: number, y: number) => { x: number; z: number; r: number } | null }
 
 /** Everything that moves or is built, drawn from the world state each frame. */
 export class Actors {
   readonly group = new THREE.Group();
   readonly mats = kitMaterials();
   private crowd: Record<string, Crowd> = {};
-  private puffs = new Puffs();
+  private puffs = new Puffs(); private throng = new Throng(); private grain = new Grain(); private who = new Map<string, Person>(); private pose: Pose = new Float32Array(POSE);
+  /** Everybody drawn in this frame, for the pointer to find. */
+  spots: { id: number; x: number; y: number; up: number; size: number }[] = [];
   private bodies = new Map<number, Body>(); private last = new Map<number, Unit>();
   private shots: Shot[] = []; private fallen: Fallen[] = [];
   private tints = TINCTURES.map((t) => new THREE.Color(t.main)); private white = new THREE.Color(1, 1, 1);
@@ -77,7 +112,7 @@ export class Actors {
       const s = new Shape(); set[k](s); this.shapes[k] = s.geometry(); this.shapes[k].computeBoundingBox(); this.tall[k] = this.shapes[k].boundingBox!.max.y;
       const c = (this.crowd[k] = new Crowd(this.shapes[k], this.mats, big, k !== "fish" && k !== "arrow" && k !== "chain")); this.group.add(c.mesh);
     }
-    this.group.add(this.puffs.mesh);
+    this.group.add(this.puffs.mesh, this.throng.group, this.grain.group);
   }
 
   /** How tall a person stands, in tiles: larger than life from far away, so armies never vanish. */
@@ -90,7 +125,9 @@ export class Actors {
     if (this.clock >= 0 && (step < -0.5 || step > 6)) this.reset();
     const flow = this.clock < 0 ? 0 : Math.max(0, Math.min(0.25, step)); this.clock = now;
     for (const c of Object.values(this.crowd)) c.start();
-    const size = Actors.folk(s.zoom), seenNow = new Map<number, Unit>(), night = shared.uNight.value;
+    this.throng.start(); this.grain.start(); this.spots.length = 0;
+    const near: Near[] = [], busy = new Map<string, number>();
+    const fields = w.buildings.filter((b) => b.type === "farm" && b.done >= b.need); const size = Actors.folk(s.zoom), seenNow = new Map<number, Unit>(), night = shared.uNight.value;
     const hidden = (x: number, y: number) => s.eyes >= 0 && w.vis[s.eyes][Math.floor(y) * SIZE + Math.floor(x)] !== 2;
 
     // ---- people, beasts and boats
@@ -98,20 +135,44 @@ export class Actors {
     for (const u of w.units) {
       if (u.aboard || !s.sees(u)) continue;
       seenNow.set(u.id, u);
-      const x = u.px + (u.x - u.px) * s.frac, y = u.py + (u.y - u.py) * s.frac, dx = u.x - u.px, dy = u.y - u.py, v = Math.hypot(dx, dy), boat = isBoat(u.type);
+      let x = u.px + (u.x - u.px) * s.frac, y = u.py + (u.y - u.py) * s.frac; const dx = u.x - u.px, dy = u.y - u.py, v = Math.hypot(dx, dy), boat = isBoat(u.type), k = u.order.k;
       let b = this.bodies.get(u.id);
-      if (!b) this.bodies.set(u.id, (b = { x, y, yaw: u.face > 0 ? 1.2 : -1.2, walk: u.id * 1.7, stride: 0, seen: 0, men: 0, wide: 0 }));
-      let want = b.yaw;
-      if (v > 0.004) want = Math.atan2(dx, dy); else if (u.cd > 0 && u.target) { const t = w.units.find((o) => o.id === u.target); if (t) want = Math.atan2(t.x - u.x, t.y - u.y); }
+      if (!b) this.bodies.set(u.id, (b = { x, y, yaw: u.face > 0 ? 1.2 : -1.2, walk: u.id * 1.7, stride: 0, seen: 0, men: 0, wide: 0, sx: 0, sy: 0, step: u.id * 1.7, run: 0, act: "", from: new Float32Array(POSE), last: new Float32Array(POSE), mix: 1 }));
+      const works = v <= 0.004 && u.type === "villager" && (k === "gather" || k === "build" || k === "pave" || k === "lay") && !(k === "gather" && u.order.back);
+      let want = b.yaw, tx = 0, ty = 0;
+      if (v > 0.004) want = Math.atan2(dx, dy);
+      else if (u.cd > 0 && u.target) { const t = w.units.find((o) => o.id === u.target), t2 = t ? undefined : w.buildings.find((o) => o.id === u.target); if (t) want = Math.atan2(t.x - u.x, t.y - u.y); else if (t2) want = Math.atan2(t2.x + t2.w / 2 - u.x, t2.y + t2.h / 2 - u.y); }
+      else if (works) {
+        const at = this.bench(u, w, s, crowded, busy);
+        if (at) { want = Math.atan2(at.x - at.X, at.y - at.Y); tx = (at.X - x) * crowded; ty = (at.Y - y) * crowded; }
+      }
+      // Nobody walks through the walls of a farmhouse, though the way across a field is open to them.
+      if (!works && crowded > 0 && !boat && Math.hypot(x - eye.x, y - eye.z) < 16) for (const f of fields) {
+        const X = x - f.x - f.w / 2, Y = y - f.y - f.h / 2; if (Math.abs(X) > 1.5 || Math.abs(Y) > 1.5) continue;
+        for (const [a, c, W, D] of YARD) { const ox = W + 0.11 - Math.abs(X - a), oy = D + 0.11 - Math.abs(Y - c); if (ox > 0 && oy > 0) { if (ox < oy) tx = (X < a ? -ox : ox) * crowded; else ty = (Y < c ? -oy : oy) * crowded; } }
+      }
+      const to = 1 - Math.exp(-flow * 3.2); b.sx += (tx - b.sx) * to; b.sy += (ty - b.sy) * to; x += b.sx; y += b.sy;
       let turn = want - b.yaw; turn -= Math.round(turn / 6.2832) * 6.2832;
-      b.yaw += turn * (1 - Math.exp(-flow * (boat ? 2.2 : 9))); const pace = v > 0.004 ? 1 : 0;
-      b.stride += (pace - b.stride) * (1 - Math.exp(-flow * 9)); b.walk += (Math.hypot(x - b.x, y - b.y) / size) * (UNITS[u.type].kind === "cavalry" || u.type === "scout" ? 5.2 : 8.4);
+      const gone = Math.hypot(x - b.x, y - b.y), pace = v > 0.004 || gone > flow * 0.12 ? 1 : 0;
+      b.yaw += turn * (1 - Math.exp(-flow * (boat ? 2.2 : 9)));
+      b.stride += (pace - b.stride) * (1 - Math.exp(-flow * 9)); b.walk += (gone / size) * (UNITS[u.type].kind === "cavalry" || u.type === "scout" ? 5.2 : 8.4);
+      if (flow > 0) b.run += (Math.max(0, Math.min(1, gone / flow / size - 1.1)) - b.run) * (1 - Math.exp(-flow * 6)); b.step += (gone / size / cycle(b.run)) * 6.2832;
       b.x = x; b.y = y;
-      const k = u.order.k, toil = !pace && (k === "gather" || k === "build" || k === "pave" || k === "lay") ? Math.max(0, Math.sin(now * 4.2 + u.id)) * 1.35 : 0;
-      const swing = Math.max(0, u.cd / (UNITS[u.type].cooldown * TPS) - 0.45) / 0.55, blow = Math.max(toil, u.target && u.cd > 0 ? Math.sin(Math.min(1, swing) * Math.PI) * 1.5 : 0);
-      const g = heightAt(l, x, y), wade = !boat && g < -0.02, scale = size * (boat ? (u.type === "galley" ? 1.22 : 1.12) : 1);
-      const h = boat ? Math.sin(now * 1.1 + u.id) * 0.018 : wade ? Math.max(g, -0.5 * size) + Math.sin(now * 2 + u.id) * 0.02 : g + Math.abs(Math.sin(b.walk)) * b.stride * 0.022 * size;
-      this.crowd[u.type]?.add(x, h, y, scale, b.yaw, b.walk, b.stride * 0.5, blow, this.tints[u.owner], s.ghosted(u) ? 0.5 : 1, 99, 0, 0, 1);
+      const toil = !pace && works ? Math.max(0, Math.sin(now * 4.2 + u.id)) * 1.35 : 0;
+      const spent = Math.max(0, (u.cd - s.frac) / (UNITS[u.type].cooldown * TPS)), swing = Math.max(0, spent - 0.45) / 0.55, blow = Math.max(toil, u.target && u.cd > 0 ? Math.sin(Math.min(1, swing) * Math.PI) * 1.5 : 0);
+      const g = heightAt(l, x, y), wade = !boat && g < -0.02, scale = size * (boat ? (u.type === "galley" ? 1.22 : 1.12) : 1), solid = s.ghosted(u) ? 0.5 : 1;
+      const h = boat ? Math.sin(now * 1.1 + u.id) * 0.018 : wade ? Math.max(g, -0.5 * size) + Math.sin(now * 2 + u.id) * 0.02 : g, hop = wade || boat ? 0 : Math.abs(Math.sin(b.walk)) * b.stride * 0.022 * size;
+      this.spots.push({ id: u.id, x, y, up: h, size: (this.tall[u.type] ?? 1) * scale });
+      const close = size <= 0.5 && CLOSE.has(u.type), body = b, trades = close ? trade(u, pace > 0) : null;
+      const stand = (X: number, G: number, Y: number, big: number, yaw: number, seed: number, j: number, hit: number, shown: number) => {
+        const simple = () => this.crowd[u.type]?.add(X, G + hop, Y, big, yaw, body.walk + j, body.stride * 0.5, hit, this.tints[u.owner], solid, 99, 0, 0, 1);
+        const off = Math.hypot(X - eye.x, G - eye.y, Y - eye.z), px = (big * s.focal) / Math.max(0.2, off);
+        if (!trades || px < JOINTED) return simple();
+        const horse = MOUNT[u.type], lift = horse ? SADDLE.up * big + hop : 0, back = horse ? SADDLE.back * big : 0;
+        near.push({ off, px, type: u.type, id: seed, ...trades, blow: shown, b: body, phase: j, x: X + Math.sin(yaw) * back, y: G + lift, z: Y + Math.cos(yaw) * back, yaw, size: horse ? big * SADDLE.tall : big, owner: u.owner, solid, far: simple,
+          under: horse ? () => this.crowd[horse].add(X, G + hop, Y, big, yaw, body.walk + j, body.stride * 0.5, 0, this.tints[u.owner], solid, 99, 0, 0, 1) : undefined });
+      };
+      stand(x, h, y, scale, b.yaw, u.id, 0, blow, u.target && u.cd > 0 ? strike(spent) : 0);
       // Close up a soldier is a band of men, and the number still standing shows its strength.
       const band = BAND[u.type];
       if (band && crowded > 0.02 && Math.hypot(x - eye.x, y - eye.z) < reach) {
@@ -119,9 +180,9 @@ export class Actors {
         b.wide += ((fight ? 1.5 : 1) - b.wide) * (1 - Math.exp(-Math.max(flow, 0.02) * 2)); if (b.men < 1) b.men = band.length + 1;
         for (let i = 0; i < band.length; i++) {
           const [a, c] = band[i], j = u.id * 7 + i * 3, ox = (a + Math.sin(j) * 0.045) * b.wide, oy = (c + Math.cos(j * 1.7) * 0.05) * b.wide + (fight ? Math.sin(now * 1.3 + j) * 0.05 : 0), X = x + ox * cs + oy * sn, Y = y - ox * sn + oy * cs;
-          if (i >= standing) { if (i < b.men - 1 && flow > 0) this.fallen.push({ type: u.type, owner: u.owner, x: X, y: Y, yaw: b.yaw + Math.sin(j) * 1.4, at: now }); continue; }
-          const G = wade ? h : heightAt(l, X, Y) + Math.abs(Math.sin(b.walk + j)) * b.stride * 0.022 * size;
-          this.crowd[u.type]?.add(X, G, Y, scale * crowded * (0.94 + (j % 5) * 0.025), b.yaw + Math.sin(j * 2.3) * (fight ? 0.5 : 0.1), b.walk + j, b.stride * 0.5, fight ? Math.max(0, Math.sin(now * 3.6 + j * 1.9)) * 1.45 : 0, this.tints[u.owner], s.ghosted(u) ? 0.5 : 1, 99, 0, 0, 1);
+          if (i >= standing) { if (i < b.men - 1 && flow > 0) this.fallen.push({ type: u.type, owner: u.owner, x: X, y: Y, yaw: b.yaw + Math.sin(j) * 1.4, at: now, id: u.id * 31 + i + 1 }); continue; }
+          const G = wade ? h : heightAt(l, X, Y), big = scale * crowded * (0.94 + (j % 5) * 0.025); this.spots.push({ id: u.id, x: X, y: Y, up: G, size: (this.tall[u.type] ?? 1) * big });
+          stand(X, G, Y, big, b.yaw + Math.sin(j * 2.3) * (fight ? 0.5 : 0.1), u.id * 31 + i + 1, j, fight ? Math.max(0, Math.sin(now * 3.6 + j * 1.9)) * 1.45 : 0, fight ? strike((spent + ((j * 0.137) % 1)) % 1) : 0);
         }
         b.men = standing + 1;
       }
@@ -131,18 +192,37 @@ export class Actors {
     // Soldiers who fell lie where they fell for a while.
     const news = w.fx.filter((f) => f.tick > this.doneFx && f.tick <= w.tick); if (w.tick < this.doneFx) this.doneFx = w.tick;
     for (const [id, u] of this.last) if (!seenNow.has(id) && flow > 0) {
-      if (!isBoat(u.type) && news.some((f) => f.k === "fall" && Math.hypot(f.x - u.x, f.y - u.y) < 1.6)) this.fallen.push({ type: u.type, owner: u.owner, x: u.x, y: u.y, yaw: this.bodies.get(id)?.yaw ?? 0, at: now });
+      if (!isBoat(u.type) && news.some((f) => f.k === "fall" && Math.hypot(f.x - u.x, f.y - u.y) < 1.6)) this.fallen.push({ type: u.type, owner: u.owner, x: u.x, y: u.y, yaw: this.bodies.get(id)?.yaw ?? 0, at: now, id });
       this.bodies.delete(id);
     }
     this.last = seenNow;
     this.fallen = this.fallen.filter((f) => now - f.at < 45 && now >= f.at).slice(-240);
-    for (const f of this.fallen) { const t = now - f.at; this.crowd[f.type]?.add(f.x, footing(l, f.x, f.y) + 0.05 - Math.max(0, t - 38) * 0.03, f.y, size, f.yaw, 0, 0, 0, this.tints[f.owner], hidden(f.x, f.y) ? 0 : 1, 99, 0, Math.min(1, t * 1.8), 0); }
+    for (const f of this.fallen) {
+      const t = now - f.at, down = Math.min(1, t * 1.8), sunk = Math.max(0, t - 38) * 0.03, shown = hidden(f.x, f.y) ? 0 : 1, up = footing(l, f.x, f.y), off = Math.hypot(f.x - eye.x, up - eye.y, f.y - eye.z), px = (size * s.focal) / Math.max(0.2, off);
+      const simple = () => this.crowd[f.type]?.add(f.x, up + 0.05 - sunk, f.y, size, f.yaw, 0, 0, 0, this.tints[f.owner], shown, 99, 0, down, 0);
+      if (size > 0.5 || px < JOINTED || !CLOSE.has(f.type) || MOUNT[f.type] || !shown) simple(); else near.push({ off: off + 2, px, type: f.type, id: f.id, act: "fallen", tool: "", load: "", blow: 0, b: this.lying, phase: f.id, x: f.x, y: up - sunk, z: f.y, yaw: f.yaw, size, fall: down * down, owner: f.owner, solid: 1, far: simple });
+    }
+
+    // ---- those near enough to have faces: the nearest ones first, as many as the machine carries
+    near.sort((p, q) => p.off - q.off); const fine = Math.max(4, Math.round(s.faces * 0.14));
+    near.forEach((n, i) => {
+      if (i >= s.faces) return n.far();
+      const who = this.person(n.type, n.id), short = who.woman ? 0.84 : 1, leads = n.phase === 0 && n.act !== "fallen", b = n.b;
+      let p = poseOf({ act: n.act, t: now, seed: who.seed * 40, walk: (n.under ? b.walk : b.step / (short * who.tall)) + n.phase, stride: n.act === "fallen" ? 0 : b.stride, load: n.load, tool: n.tool, blow: n.blow, short, run: b.run }, this.pose);
+      if (leads) {
+        // Whoever lays one thing down and takes up another does so in one movement.
+        const key = `${n.act}/${n.load}`; if (b.act !== key) { b.from.set(b.act ? b.last : p); b.mix = b.act ? 0 : 1; b.act = key; }
+        if (b.mix < 1) { b.mix = Math.min(1, b.mix + Math.max(flow, 0.001) / 0.4); const e = b.mix * b.mix * (3 - 2 * b.mix); p = blend(b.from, p, e, p); } b.last.set(p);
+      }
+      if (!this.throng.add(who, n.tool, n.load, p, n, this.tints[n.owner], n.solid, n.px > FACED && i < fine)) n.far(); else n.under?.();
+    });
+    if (!near.length) this.throng.warm();
 
     // ---- buildings
     const grow = Math.min(1.3, Math.max(1, 9 / s.zoom));
     const place = (type: string, owner: number, x: number, y: number, bw: number, bh: number, rise: number, hurt: number, solid: number, lamps: number, id: number) => {
       const cx = x + bw / 2, cy = y + bh / 2, base = type === "dock" ? 0 : Math.max(0.03, (heightAt(l, cx, cy) + heightAt(l, x + 0.2, y + 0.2) + heightAt(l, x + bw - 0.2, y + bh - 0.2)) / 3 - 0.02);
-      const look = type === "house" ? HOUSES[id % 3] : type;
+      const look = type === "house" ? HOUSES[id % 3] : type === "farm" && rise === 1 && s.lush > 0 && this.grain.add(cx, base, cy, eye, s.focal, s.lush) ? "yard" : type;
       this.crowd[look]?.add(cx, base, cy, grow, type === "house" ? (id % 4) * 1.5708 + ((id * 7) % 5) * 0.05 - 0.1 : 0, 0, 0, 0, this.tints[owner], solid, rise === 1 ? 99 : rise * this.tall[look], hurt, 0, lamps);
       return [cx, base, cy] as const;
     };
@@ -171,7 +251,7 @@ export class Actors {
     if (s.zoom > 7) for (let i = 0; i < w.node.length; i++) {
       const n = w.node[i]; if (n === N.none || n === N.wood || w.amount[i] <= 0) continue;
       const x = (i % SIZE) + 0.5, y = Math.floor(i / SIZE) + 0.5; if (s.eyes >= 0 && !w.vis[s.eyes][i]) continue;
-      const name = n === N.stone ? "stone" : n === N.iron ? "iron" : n === N.berries ? "berries" : n === N.fish ? "fish" : "gold", spin = (i * 2.399) % 6.283;
+      const name = n === N.stone ? "stone" : n === N.iron ? "iron" : n === N.berries ? (s.lush > 0 && Math.hypot(x - eye.x, y - eye.z) < 4.5 ? "bramble" : "berries") : n === N.fish ? "fish" : "gold", spin = (i * 2.399) % 6.283;
       if (n === N.fish && s.zoom < 20) continue;
       this.crowd[name].add(x, n === N.fish ? 0.02 + Math.sin(now * 1.6 + i) * 0.03 : heightAt(l, x, y) - 0.03, y, n === N.fish ? 0.9 : 1.2, n === N.fish ? now * 0.35 + i : spin, 0, 0, 0, this.white, 1);
     }
@@ -189,8 +269,36 @@ export class Actors {
       this.crowd.arrow.add(a.x + (a.x2 - a.x) * k, h0 + (h1 - h0) * k + Math.sin(k * Math.PI) * lift, a.y + (a.y2 - a.y) * k, Math.max(0.3, Math.min(1.1, 11 / s.zoom)), Math.atan2(a.x2 - a.x, a.y2 - a.y), 0, 0, 0, this.tints[a.owner] ?? this.white, 1, 99, 0, 0, 0);
     }
     void night;
-    for (const c of Object.values(this.crowd)) c.finish();
+    for (const c of Object.values(this.crowd)) c.finish(); this.throng.finish();
     this.puffs.step(flow, eye);
+  }
+
+  private lying: Body = { x: 0, y: 0, yaw: 0, walk: 0, stride: 0, seen: 0, men: 0, wide: 0, sx: 0, sy: 0, step: 0, run: 0, act: "", from: new Float32Array(POSE), last: new Float32Array(POSE), mix: 1 };
+  private person(type: string, id: number): Person { const k = `${type}${id}`; let p = this.who.get(k); if (!p) { if (this.who.size > 3000) this.who.clear(); this.who.set(k, (p = personOf(type, id))); } return p; }
+  /** Name and looks of the person who stands for a unit. */
+  static looks(u: Unit) { return personOf(u.type, u.id); }
+
+  /** Where a worker stands to reach the work (X, Y), and the point the tool lands on (x, y). Several at one thing spread around it. */
+  private bench(u: Unit, w: World, s: Show, crowded: number, busy: Map<string, number>): { x: number; y: number; X: number; Y: number } | null {
+    const o = u.order; if (crowded <= 0) return null;
+    const round = (x: number, y: number, r: number, key: string, step: number) => { const n = busy.get(key) ?? 0; busy.set(key, n + 1); const a = Math.atan2(u.x - x, u.y - y) + (n % 2 ? 1 : -1) * Math.ceil(n / 2) * step; return { x, y, X: x + Math.sin(a) * r, Y: y + Math.cos(a) * r }; };
+    if (o.k === "gather") {
+      if (o.farm) {
+        // Out in the grain, each on a patch of their own.
+        const f = w.buildings.find((q) => q.id === o.farm); if (!f) return null; const cx = f.x + f.w / 2, cy = f.y + f.h / 2, key = `f${f.id}`, n = busy.get(key) ?? 0, [a, b] = PATCHES[(n + f.id) % PATCHES.length]; busy.set(key, n + 1);
+        const turn = u.id * 2.4; return { x: cx + a + Math.sin(turn), y: cy + b + Math.cos(turn), X: cx + a, Y: cy + b };
+      }
+      if (o.tile < 0) return null; const x = (o.tile % SIZE) + 0.5, y = Math.floor(o.tile / SIZE) + 0.5;
+      if (o.res !== "wood") return round(x, y, o.res === "food" ? 0.5 : 0.56, `t${o.tile}`, 0.62);
+      const t = s.trunk(x, y); return t ? round(t.x, t.z, 0.135 + t.r, `t${o.tile}`, 1.15) : null;
+    }
+    if (o.k === "build") {
+      const b = w.buildings.find((q) => q.id === o.id); if (!b) return null;
+      const n = busy.get(`b${b.id}`) ?? 0; busy.set(`b${b.id}`, n + 1); const cx = Math.max(b.x + 0.1, Math.min(b.x + b.w - 0.1, u.x)), cy = Math.max(b.y + 0.1, Math.min(b.y + b.h - 0.1, u.y)), side = Math.abs(u.x - b.x - b.w / 2) / b.w > Math.abs(u.y - b.y - b.h / 2) / b.h, slide = (n % 2 ? 1 : -1) * Math.ceil(n / 2) * 0.3;
+      if (side) { const right = u.x > b.x + b.w / 2, y = Math.max(b.y + 0.12, Math.min(b.y + b.h - 0.12, cy + slide)); return { x: right ? b.x + b.w - 0.2 : b.x + 0.2, y, X: right ? b.x + b.w + 0.02 : b.x - 0.02, Y: y }; }
+      const below = u.y > b.y + b.h / 2, x = Math.max(b.x + 0.12, Math.min(b.x + b.w - 0.12, cx + slide)); return { x, y: below ? b.y + b.h - 0.2 : b.y + 0.2, X: x, Y: below ? b.y + b.h + 0.02 : b.y - 0.02 };
+    }
+    return null;
   }
 
   private herds: { key: Land; at: [number, number][] } | null = null;
@@ -229,5 +337,5 @@ export class Actors {
     if (r < 0.3) this.puffs.emit(x, y + 0.3, z, { v: [0.25 + Math.random() * 0.4, 1.0 + Math.random(), (Math.random() - 0.5) * 0.6], life: 2.4, s0: 0.03, s1: 0.01, c: [6, 2.4, 0.5], a: 1, glow: 1.5 });
     if (r > 0.6) this.puffs.emit(x, y + 0.8 * k, z, { v: [0.36, 0.72, 0.06], life: 7.5, s0: 0.45 * k, s1: 3.4 * k, c: [0.082, 0.078, 0.075], a: 0.5 });
   }
-  dispose() { Object.values(this.shapes).forEach((g) => g.dispose()); this.mats.lit.dispose(); this.mats.dark.dispose(); }
+  dispose() { this.throng.dispose(); this.grain.dispose(); Object.values(this.shapes).forEach((g) => g.dispose()); this.mats.lit.dispose(); this.mats.dark.dispose(); }
 }

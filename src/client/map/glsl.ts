@@ -22,6 +22,10 @@ export const shared = {
   uRain: { value: 0 },
   /** How thick the mist lies on low ground. */
   uMist: { value: 0 },
+  /** 1 while the eye is down among people: everything near it gets finer, and grass comes down to its true height. */
+  uNear: { value: 0 },
+  /** Whom the eye is with, and how wide to keep the view of them clear of leaves; no width, nobody. */
+  uFocus: { value: new THREE.Vector4() },
   /** Where living land ends: x, z and radius; no radius, no blight. */
   uRing: { value: new THREE.Vector3() },
 };
@@ -32,10 +36,12 @@ export const COMMON = /* glsl */ `
 #define EMPIRES
 #define HALF ${(SIZE / 2).toFixed(1)}
 #define RIMW ${RIM.toFixed(1)}
-uniform float uTime, uHaze, uNight, uSnow, uAutumn, uShroud, uWind, uRain, uMist;
+uniform float uTime, uHaze, uNight, uSnow, uAutumn, uShroud, uWind, uRain, uMist, uNear; uniform vec4 uFocus;
 uniform vec3 uSun, uSunCol, uZenith, uHorizon, uEye, uRing;
 uniform sampler2D uNoise, uTiles;
 float n1(vec2 p) { return texture2D(uNoise, p).r; }
+// Whether something here hangs between the eye and the person it is with.
+bool inTheWay(vec3 p, float ragged) { if (uFocus.w <= 0.0) return false; vec3 way = uFocus.xyz - uEye, off = p - uEye; float t = dot(off, way) / max(dot(way, way), 1e-4); return t < 1.12 && length(off - way * clamp(t, 0.0, 1.0)) < uFocus.w * (0.5 + 0.5 * clamp(t, 0.0, 1.0)) * (0.8 + ragged * 0.4) || t < 0.9 && dot(off, off) < 0.09; }
 vec4 tilesAt(vec2 p) { return texture2D(uTiles, p / ${SIZE.toFixed(1)}); }
 vec3 skyColor(vec3 d) {
   float h = max(d.y, 0.0), s = max(dot(d, uSun), 0.0);
@@ -174,3 +180,13 @@ export function landTextures(l: Land) {
 }
 export const LAND_UV = `((p + ${RIM.toFixed(1)}) * ${RES.toFixed(1)} + 0.5) / ${GRID.toFixed(1)}`;
 export const COVER_UV = `(p + ${RIM.toFixed(1)}) / ${SPAN.toFixed(1)}`;
+
+export const TURF = /* glsl */ `
+// The color of living grass at a spot: many greens, dry on rises, lush by water, straw where it grows high.
+vec3 turfAt(vec2 p, float y, vec4 cov, float nA, float nB, float nC, float nD) {
+  vec3 turf = mix(vec3(0.050, 0.104, 0.020), vec3(0.140, 0.186, 0.046), smoothstep(0.3, 0.72, nA * 0.6 + nB * 0.4 + (nD - 0.5) * 0.35));
+  turf = mix(turf, vec3(0.235, 0.240, 0.080), smoothstep(0.58, 0.84, n1(p * 0.017 + 0.6) + (nC - 0.5) * 0.3) * 0.6);
+  turf = mix(turf, vec3(0.050, 0.108, 0.026), smoothstep(0.75, 0.2, y) * 0.55);
+  vec3 hay = mix(vec3(0.120, 0.128, 0.036), vec3(0.300, 0.268, 0.092), smoothstep(0.25, 0.8, nC * 0.45 + nD * 0.3 + n1(vec2(p.x * 0.09 + p.y * 0.03, p.y * 0.21)) * 0.4));
+  return mix(turf, hay, smoothstep(0.35, 0.72, cov.g) * (0.55 + 0.4 * smoothstep(0.3, 0.6, nB)));
+}`;

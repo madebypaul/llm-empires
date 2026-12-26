@@ -90,7 +90,7 @@ const TEMPERS: Record<Persona, Temper> = {
   corsair: { lean: { "the sea": 2.5, shadows: 1.5, trade: 0.5 }, treachery: 0.4, daring: 0.35 },
 };
 
-export interface BotDecision { intent: string; expect: string; thoughts: string; commands: Command[] }
+export interface BotDecision { intent: string; expect: string; plan?: string; thoughts: string; commands: Command[] }
 
 type Spot = { x: number; y: number };
 /** Plain data, so that a saved match can put a bot back exactly where it was. */
@@ -168,7 +168,7 @@ export class Bot {
     for (const x of [flight, chosen, war, errand, work.done]) if (x && !intent) { intent = x.intent; expect = x.expect; }
     intent ||= o.me.hungry ? "feed the people" : o.seconds < 240 ? "gather enough for the first houses" : t.soldiers.length < 6 ? "grow the town" : "grow the stores and the army";
     expect ||= "steady income while I watch the roads";
-    return { intent, expect, thoughts: t.why.join(" "), commands: t.cmds };
+    return { intent, expect, plan: this.outlook(t), thoughts: t.why.join(" "), commands: t.cmds };
   }
 
   // ---------------------------------------------------------------- small helpers
@@ -715,14 +715,14 @@ export class Bot {
     return null;
   }
 
-  /** Is it time to go, against whom, and which way? */
-  private consider(t: Turn, mine: number): { intent: string; expect: string } | null {
-    const { o, way, temper, home, cmds, why } = t, m = this.memory, now = o.seconds;
+  /** How strong the army has to be, the earliest second it may leave, and whom it would go for. */
+  private prospects(t: Turn) {
+    const { o, way, temper, home } = t, m = this.memory;
     const horns = o.news.some((n) => n.includes("rivals are fighting")), opportunist = horns && (this.persona === "steward" || this.persona === "corsair");
     const hurry = o.ring.stage >= 4 ? 0.35 : o.ring.stage >= 3 ? 0.5 : o.ring.stage >= 2 ? 0.7 : 1, bar = Math.min(34, way.marchAt * (1 + m.marches * 0.22)) * (opportunist ? 0.7 : 1) * hurry;
     // A long match leaves time to build first and to recover between campaigns.
     const pace = Math.max(1, Math.min(2, (o.seconds + o.left) / 3600));
-    if (mine < bar || now < way.marchAfter * (opportunist ? 0.8 : 1) * (0.5 + pace / 2) || now - m.marched < (o.ring.stage >= 3 ? 90 : 200 * pace) || o.me.hungry || o.left < 200) return null;
+    const from = Math.max(way.marchAfter * (opportunist ? 0.8 : 1) * (0.5 + pace / 2), m.marched + (o.ring.stage >= 3 ? 90 : 200 * pace));
     const rams = t.army.some((u) => u.type === "ram");
     const rate = (k: Observation["known"][number]) => {
       const r = o.rivals.find((q) => q.id === k.owner)!;
@@ -730,7 +730,46 @@ export class Bot {
       return d2(k, home) * 0.45 + (kind[k.type] ?? 6) + (r.looks.includes("weak") ? -14 : r.looks.includes("stronger") ? 16 : 0) - (r.hitYou >= 0 && r.hitYou < 900 ? 10 : 0) - (r.renown > o.me.renown ? 6 : 0)
         + (r.pact ? 60 * (1 - temper.treachery) + (r.pactLeft < 240 ? 30 : 0) - (r.looks.includes("weak") ? 12 : 0) : 0) - (this.persona === "lancer" && k.type === "storehouse" ? 6 : 0);
     };
-    const target = o.known.filter((k) => o.rivals.find((r) => r.id === k.owner)?.alive && o.ring.living(k.x, k.y) > 0 && (o.ring.depth(k.x, k.y) > -4 || (o.ring.next?.starts ?? 0) > 300)).sort((a, b) => rate(a) - rate(b))[0];
+    const target = () => o.known.filter((k) => o.rivals.find((r) => r.id === k.owner)?.alive && o.ring.living(k.x, k.y) > 0 && (o.ring.depth(k.x, k.y) > -4 || (o.ring.next?.starts ?? 0) > 300)).sort((a, b) => rate(a) - rate(b))[0] as Observation["known"][number] | undefined;
+    return { bar, from, opportunist, target };
+  }
+
+  /**
+   * What comes next, against whom, what it waits for and when, for whoever stops to ask. The times are
+   * reckoned from the same numbers the bot acts on.
+   */
+  private outlook(t: Turn): string {
+    const { o, soldiers } = t, m = this.memory, now = o.seconds;
+    const soon = (s: number) => (s < 45 ? "any moment now" : s < 90 ? "in about a minute" : `in about ${Math.round(s / 60)} minutes`);
+    const rising = o.buildings.filter((b) => !b.ready && b.left.build !== null).sort((a, b) => Number(LATE.includes(b.type)) - Number(LATE.includes(a.type)) || a.left.build! - b.left.build!);
+    const foe = m.target && o.rivals.find((r) => r.id === m.target!.owner);
+    if (foe && m.target && m.phase !== "home") {
+      const label = BUILDINGS[m.target.what as BuildingType]?.label ?? "camp", eta = Math.max(0, ...soldiers.map((u) => u.eta));
+      if (m.phase === "stage") return `We gather ${m.swim ? "at the river" : `short of ${foe.name}'s gates`} and strike ${soon(Math.max(eta, Math.min(m.stageBy - now, eta + 40)))}, all at once.${m.swim ? " Nobody watches the water." : ""}`;
+      return soldiers.some((u) => u.fighting && d2(u, m.target!) < 14) ? `We are breaking ${foe.name}'s ${label} right now. When it falls we take the next one.` : `My ${soldiers.length} soldiers are on the road. We stand at ${foe.name}'s ${label} ${soon(eta)}.`;
+    }
+    const ring = o.ring.next;
+    if (t.doomed && ring) return `The blight takes this place ${soon(ring.starts)}. We move everybody${m.refuge ? ` to new ground near ${m.refuge.x},${m.refuge.y}` : ""} before it does.`;
+    const { bar, from, target } = this.prospects(t), mine = strength(soldiers), at = target(), first = rising[0], forge = o.buildings.find((b) => b.forging);
+    const goal = at && o.rivals.find((r) => r.id === at.owner)!, spear = strength([{ type: "spearman", hp: UNITS.spearman.hp }]), short = Math.max(0, Math.ceil((bar - mine) / spear));
+    const shops = o.buildings.filter((b) => b.type === "armory" && b.ready).length, wait: [number, string][] = [];
+    if (first && LATE.includes(first.type) && first.type !== "tower") wait.push([first.left.build!, `the ${BUILDINGS[first.type].label} is done`]);
+    if (forge?.forging) wait.push([forge.left.forge, `the ${TECHS[forge.forging].label} ${forge.forging === "blades" || forge.forging === "bodkin" ? "are" : "is"} forged`]);
+    if (short) wait.push([(short * UNITS.spearman.time) / Math.max(1, shops) + (shops ? 0 : 150), `${short} more ${short === 1 ? "soldier stands" : "soldiers stand"} ready`]);
+    const left = Math.max(from - now, ...wait.map(([s]) => s), 0), once = wait.sort((a, b) => b[0] - a[0]).slice(0, 2).map(([, s]) => s).join(" and ");
+    if (goal && at) {
+      const what = `${goal.name}'s ${BUILDINGS[at.type].label}`;
+      if (goal.pact) return `I keep my word to ${goal.name} for now. ${first ? `The ${BUILDINGS[first.type].label} stands ${soon(first.left.build!)}. ` : ""}When the pact ends, we will see who is stronger.`;
+      return left > 1500 ? `One day we take ${what}. First I build${first ? `: the ${BUILDINGS[first.type].label} stands ${soon(first.left.build!)}` : ""}.` : `We go for ${what} ${soon(left)}${once ? `, once ${once}` : ". Until then they may feel safe"}.`;
+    }
+    return first ? `The ${BUILDINGS[first.type].label} stands ${soon(first.left.build!)}. After that I send riders out to see who lives nearby.` : "First we fill the stores. Then I want to know who lives beyond those hills.";
+  }
+
+  /** Is it time to go, against whom, and which way? */
+  private consider(t: Turn, mine: number): { intent: string; expect: string } | null {
+    const { o, temper, cmds, why } = t, m = this.memory, now = o.seconds, { bar, from: after, opportunist, target: pick } = this.prospects(t);
+    if (mine < bar || now < after || o.me.hungry || o.left < 200) return null;
+    const target = pick();
     if (!target) { if (o.tick % 7 === 0) why.push("The army is ready but I have not found a rival yet."); return null; }
     const foe = o.rivals.find((r) => r.id === target.owner)!, label = BUILDINGS[target.type].label;
     if (foe.pact && luck(now) > temper.treachery) return null;

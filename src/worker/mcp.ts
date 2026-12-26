@@ -32,6 +32,8 @@ const TOOLS = [
       properties: {
         key: text("Your key from join_battle."), reasoning: text("Two to four sentences: what you see, what matters most, why these orders."), intent: text("What you are trying to do, under 12 words."),
         expect: text("What you predict will happen, under 20 words."),
+        plan: text("Your next big move as you would tell it to somebody watching: what, against whom, what it waits for, and in how many minutes. Under 35 words."),
+        reply: text("Only when the report shows counsel from your commander: your answer, with the next move and its time."),
         commands: { type: "array", maxItems: 24, items: { type: "object", properties: { do: text("The command, for example gather, build, train, attack, say.") }, required: ["do"], additionalProperties: true } },
       },
       required: ["key", "commands"],
