@@ -104,7 +104,7 @@ export function MatchPage({ store, initial = null, leave, invites = [], mine = -
           {waiting ? <Waiting store={store} enter={() => go("/enter")} /> : news && down === null && (eyes < 0 || playing) && <p className="cry" key={news.id}><Parts parts={store.tell(news)} names={names} /></p>}
           <span className="gap" />
           <Won store={store} names={names} ask={details} leave={leave} />
-          {down === 0 && <p className="note hint"><span className="by-mouse">Look with the mouse, walk with W A S D. Click somebody to stop beside them.</span><span className="by-hand">Drag to look around. Tap somebody to stop beside them.</span></p>}
+          {down === 0 && <p className="note hint"><span className="by-mouse">Look around with the mouse or A and D. W walks. Click somebody to stop beside them.</span><span className="by-hand">Drag to look around. Tap somebody to stop beside them.</span></p>}
           <div className="beside">
             {!!down && <Person store={store} names={names} id={down} sight={sight} map={map} ask={playing ? null : (p) => setAsked((a) => ({ p, n: (a?.n ?? 0) + 1 }))} />}
             {playing && store.live ? down === null && <Reins store={store} map={map} extra={extra} point={point} pick={pick} /> : <Counsel store={store} names={names} asked={asked} />}
@@ -146,9 +146,9 @@ function Picture() {
         <div role="radiogroup" aria-label="Picture quality">{QUALITY.map(([k, label, line]) => <button key={k} role="radio" aria-checked={v.quality === k} onClick={() => setSettings({ quality: k })}><b>{label}</b><small>{line}</small></button>)}</div>
         <label className="check"><input type="checkbox" checked={v.names} onChange={(e) => setSettings({ names: e.target.checked })} />Names on the map</label>
         <h3>On the map</h3>
-        <dl className="keys"><div><dt>Drag, or W A S D</dt><dd>move</dd></div><div><dt>Wheel, or + and −</dt><dd>zoom</dd></div><div><dt>Right-drag, or Q and E</dt><dd>turn</dd></div><div><dt>H</dt><dd>home, from above</dd></div><div><dt>F</dt><dd>follow the action</dd></div><div><dt>M</dt><dd>whole map</dd></div></dl>
+        <dl className="keys"><div><dt>Drag, or W and S</dt><dd>move</dd></div><div><dt>Wheel, or + and −</dt><dd>zoom</dd></div><div><dt>Right-drag, or A and D</dt><dd>turn</dd></div><div><dt>Q and E</dt><dd>slide sideways</dd></div><div><dt>H</dt><dd>home, from above</dd></div><div><dt>F</dt><dd>follow the action</dd></div><div><dt>M</dt><dd>whole map</dd></div></dl>
         <h3>On foot</h3>
-        <dl className="keys"><div><dt>V, or click a person</dt><dd>go down</dd></div><div><dt>Mouse, or drag</dt><dd>look around</dd></div><div><dt>W A S D, Shift</dt><dd>walk, run</dd></div><div><dt>Space and C</dt><dd>higher, lower</dd></div><div><dt>Wheel</dt><dd>closer, farther</dd></div><div><dt>Esc</dt><dd>back up</dd></div></dl></div>}
+        <dl className="keys"><div><dt>V, or click a person</dt><dd>go down</dd></div><div><dt>Mouse, or A and D</dt><dd>look around</dd></div><div><dt>W and S, Shift</dt><dd>walk, run</dd></div><div><dt>Q and E</dt><dd>step sideways</dd></div><div><dt>Space and C</dt><dd>higher, lower</dd></div><div><dt>Wheel</dt><dd>closer, farther</dd></div><div><dt>Esc</dt><dd>back up</dd></div></dl></div>}
     </div>
   );
 }

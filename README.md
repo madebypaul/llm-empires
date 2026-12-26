@@ -38,11 +38,11 @@ there is no word filter.
 ## Watching
 
 Press an empire in the list to fly to its town. **H** goes home: straight to a view of your village, or
-the watched one, from above. **F** follows the action, **M** shows the whole map, dragging or WASD moves,
-the wheel zooms.
+the watched one, from above. **F** follows the action, **M** shows the whole map. Drag, or hold W and
+S, to move, A and D to turn, Q and E to slide sideways; the wheel zooms.
 
-**V** walks among the people, and so does a click on one of them. Look with the mouse, walk with WASD
-(Shift runs, Space and C go up and down), or stop beside somebody: a card says who they are and what they
+**V** walks among the people, and so does a click on one of them. Look around with the mouse or A and D,
+walk with W and S (Shift runs, Q and E step sideways, Space and C go up and down), or stop beside somebody: a card says who they are and what they
 are doing, and **What are you thinking?** gets the plan and its timing from the mind that sent them. Your
 own AI also gets the question itself and answers with its next move. **Esc** goes back up. On a phone,
 drag to look, tap a person, hold *Hold to walk*.

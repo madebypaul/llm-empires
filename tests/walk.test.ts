@@ -54,6 +54,27 @@ describe("walking among the people", () => {
     expect(v).toBeNull();
   });
 
+  it("turns the head with A and D, and walks where it then looks", () => {
+    const { w, camp } = plain(), c = camp(0), s = new Stroll(), hold = (n: number, ...k: string[]) => { for (let i = 0; i < n; i++) s.step(0.05, w, 1, keys(...k), flat); };
+    s.land(c.x + 6, c.y + 6, 0, flat); hold(30);
+    const x = s.eye.x, y = s.eye.y;
+    hold(20, "d"); hold(20); const right = s.eye.yaw;
+    expect(right).toBeLessThan(-0.8);
+    expect(Math.hypot(s.eye.x - x, s.eye.y - y)).toBeLessThan(0.01);
+    hold(40, "arrowleft"); hold(20); expect(s.eye.yaw).toBeGreaterThan(0.8);
+    // A quarter turn to the left faces west, so W leads west.
+    hold(200); s.land(x, y, Math.PI / 2, flat); hold(30, "w"); expect(s.eye.x).toBeLessThan(x - 0.5); expect(Math.abs(s.eye.y - y)).toBeLessThan(0.05);
+    // Q and E step sideways without turning.
+    s.land(x, y, 0, flat); hold(30, "e"); expect(s.eye.x).toBeGreaterThan(x + 0.5); expect(s.eye.yaw).toBeCloseTo(0);
+  });
+
+  it("goes round somebody with A and D instead of leaving them", () => {
+    const { w, sim, camp } = plain(), c = camp(0), u = sim.addUnit("villager", 0, c.x + 6, c.y + 6, 0), s = new Stroll();
+    s.visit(w, u.id, flat, 0); for (let i = 0; i < 60; i++) s.step(0.05, w, 1, none, flat);
+    const yaw = s.eye.yaw; for (let i = 0; i < 20; i++) s.step(0.05, w, 1, keys("a"), flat);
+    expect(s.who).toBe(u.id); expect(Math.abs(s.eye.yaw - yaw)).toBeGreaterThan(0.8);
+  });
+
   it("lets go of somebody who dies, and stays where it was", () => {
     const { w, sim, camp } = plain(), c = camp(0), u = sim.addUnit("villager", 0, c.x + 6, c.y + 6, 0), s = new Stroll();
     s.visit(w, u.id, flat, 0);

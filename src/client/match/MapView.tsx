@@ -69,7 +69,7 @@ export function MapView({ store, handle, follow, focus = -1, onFree, eyes, mark,
     const calm = matchMedia("(prefers-reduced-motion: reduce)").matches, pts = new Map<number, { x: number; y: number }>();
     let shot: Shot | null = null, since = -1e9, arrived = false, gliding = false;
     // ---- on foot
-    const st = new Stroll(), held = new Set<string>(), hover = { x: -1, y: -1, id: 0, at: 0 }; let told: Down = null;
+    const st = new Stroll(), held = new Set<string>(), hover = { x: -1, y: -1, id: 0, at: 0, fine: false }; let told: Down = null;
     const locked = () => document.pointerLockElement === el;
     const lock = () => { if (matchMedia("(pointer: fine)").matches) try { void (el.requestPointerLock() as Promise<void> | undefined)?.catch?.(() => {}); } catch { /* the drag still works */ } };
     const tell = () => { const who = st.on ? st.who : null; if (who !== told) { told = who; if (who !== null) (document.activeElement as HTMLElement | null)?.blur?.(); live.current.onDown?.(who); } };
@@ -156,6 +156,8 @@ export function MapView({ store, handle, follow, focus = -1, onFree, eyes, mark,
       cam.yaw! += (goal.yaw - cam.yaw!) * k; cam.tilt! += (goal.tilt - cam.tilt!) * k;
       const s = settings(); r.quality = s.quality;
       if (live.current.follow && st.on) rise();
+      // A pointer that has run out of room at the side of the picture keeps the head turning.
+      if (st.on && !st.who && !locked() && !pts.size && hover.x >= 0 && hover.fine) { const rim = r.width * 0.07, d = hover.x < rim ? hover.x / rim - 1 : hover.x > r.width - rim ? 1 - (r.width - hover.x) / rim : 0; if (d) st.look(d * dt * 420, 0); }
       cam.walk = st.step(dt, w, store.t - Math.floor(store.t), held, r.terrain, calm, st.who ? r.spotOf(st.who) : null);
       if (cam.walk) { lift += ((st.who ? cover : 0) - lift) * (1 - Math.exp(-dt * 5)); cam.walk.lift = lift; }
       if (st.on) { if (st.eye.h > CEILING) rise(); else if (st.k >= 1) { const e = st.eye; cam.x = goal.x = e.x - Math.sin(e.yaw); cam.y = goal.y = e.y - Math.cos(e.yaw); cam.yaw = goal.yaw = e.yaw; } tell(); }
@@ -169,8 +171,14 @@ export function MapView({ store, handle, follow, focus = -1, onFree, eyes, mark,
     };
     /** Held keys move and turn the map evenly, for as long as they are down. */
     const smooth = (dt: number) => {
-      if (!held.size) return; const on = (...k: string[]) => Number(k.some((q) => held.has(q))), side = on("d", "arrowright") - on("a", "arrowleft"), ahead = on("s", "arrowdown") - on("w", "arrowup"), turn = on("e") - on("q"); if (!side && !ahead && !turn) return;
-      if (live.current.follow || gliding) steady(); const step = (r.height / goal.z) * 0.85 * dt * (held.has("shift") ? 2.2 : 1), s = Math.sin(goal.yaw), c = Math.cos(goal.yaw); goal.x += (c * side + s * ahead) * step; goal.y += (-s * side + c * ahead) * step; goal.yaw += turn * dt * 1.5; clamp(); free();
+      if (!held.size) return; const on = (...k: string[]) => Number(k.some((q) => held.has(q))), flat = !r.stage, side = on("e") - on("q") + (flat ? on("d", "arrowright") - on("a", "arrowleft") : 0), ahead = on("s", "arrowdown") - on("w", "arrowup"), turn = flat ? 0 : on("a", "arrowleft") - on("d", "arrowright"); if (!side && !ahead && !turn) return;
+      if (live.current.follow || gliding) steady(); const step = (r.height / goal.z) * 0.85 * dt * (held.has("shift") ? 2.2 : 1), s = Math.sin(goal.yaw), c = Math.cos(goal.yaw); goal.x += (c * side + s * ahead) * step; goal.y += (-s * side + c * ahead) * step;
+      if (turn) {
+        // Near the ground the eye stays where it is and the head turns; with the whole map in view, the map turns under it.
+        const p = r.stage!.cam.position, head = Math.max(0, Math.min(1, (cam.z * 120) / r.height - 1)), back = Math.hypot(p.x - cam.x, p.z - cam.y) * head, yaw = goal.yaw + turn * dt * (1.4 - 0.6 * head);
+        goal.x += back * (Math.sin(goal.yaw) - Math.sin(yaw)); goal.y += back * (Math.cos(goal.yaw) - Math.cos(yaw)); goal.yaw = yaw;
+      }
+      clamp(); free();
     };
     /** Name whoever the pointer rests on; with the mouse caught, that is whoever stands in the middle. */
     const point = (now: number) => {
@@ -202,10 +210,12 @@ export function MapView({ store, handle, follow, focus = -1, onFree, eyes, mark,
       if (pts.size === 2) pinch = hand();
     };
     const move = (e: PointerEvent) => {
-      const p = at(e), old = pts.get(e.pointerId); hover.x = p.x; hover.y = p.y;
+      const p = at(e), old = pts.get(e.pointerId); hover.x = p.x; hover.y = p.y; hover.fine = e.pointerType === "mouse";
       if (st.on) {
         if (locked()) { st.look(e.movementX, e.movementY); return; }
-        if (!old) return; pts.set(e.pointerId, p); moved += Math.abs(p.x - old.x) + Math.abs(p.y - old.y);
+        // Alone on foot the mouse looks around without a click, even where the browser does not hand it over.
+        if (!old) { if (!st.who && e.pointerType === "mouse") st.look(e.movementX, e.movementY); return; }
+        pts.set(e.pointerId, p); moved += Math.abs(p.x - old.x) + Math.abs(p.y - old.y);
         if (pts.size === 2 && pinch) { const h = hand(); if (!st.closer(h.d / Math.max(1, pinch.d))) rise(); pinch = h; moved = 99; } else if (moved > 4) st.look(p.x - old.x, p.y - old.y);
         return;
       }

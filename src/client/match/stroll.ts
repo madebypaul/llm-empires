@@ -12,7 +12,10 @@ const hold = (lo: number, hi: number, v: number) => Math.max(lo, Math.min(hi, v)
 /** Height of a person's eyes, in tiles, and the height at which walking turns back into the map. */
 export const EYES = 0.3, CEILING = 9;
 const LEAST = 0.07, SHOULDER = 0.225, TALL = 0.34, CLOSEST = 0.42, FARTHEST = 5.5;
-const MOVES = ["w", "a", "s", "d", "arrowup", "arrowdown", "arrowleft", "arrowright", " ", "c"];
+/** Keys that carry the eye away from where it stands. A and D only turn the head, so they are not among them. */
+const MOVES = ["w", "s", "q", "e", "arrowup", "arrowdown", " ", "c"];
+/** How fast a held key turns the head, in radians a second. */
+const TURN = 1.7;
 
 /**
  * The eye down among the people. It either stays with somebody, circling them while they work and walking
@@ -72,7 +75,7 @@ export class Stroll {
     this.k = calm ? (this.on ? 1 : 0) : hold(0, 1, this.k + (this.on ? dt / 1.5 : -dt / 1.1));
     if (!this.on && this.k <= 0) return null;
     const e = this.eye, held = (...k: string[]) => k.some((q) => keys.has(q)), moving = this.on && MOVES.some((q) => keys.has(q));
-    if (this.on && held("q")) this.want.yaw += dt * 1.7; if (this.on && held("e")) this.want.yaw -= dt * 1.7;
+    if (this.on) this.want.yaw += (Number(held("a", "arrowleft")) - Number(held("d", "arrowright"))) * TURN * dt;
     const turn = calm ? 60 : 16; e.yaw = damp(e.yaw, this.want.yaw, turn, dt); e.pitch = damp(e.pitch, this.want.pitch, turn, dt);
     const u = this.who ? w.units.find((o) => o.id === this.who && !o.aboard) : undefined;
     if (this.who && (moving || !u)) this.part();
@@ -88,7 +91,7 @@ export class Stroll {
       return this.pose(Math.max(-1.4, Math.min(0.6, Math.atan2(f.up - e.up, Math.max(0.05, Math.hypot(f.x - e.x, f.y - e.y))))), { x: f.x, y: f.y, up: f.up, room: 0.25 * big });
     }
     const speed = (0.95 + e.h * 1.35) * (held("shift") ? 3 : 1), s = Math.sin(e.yaw), c = Math.cos(e.yaw);
-    let ahead = this.on ? Number(held("w", "arrowup")) - Number(held("s", "arrowdown")) : 0, side = this.on ? Number(held("d", "arrowright")) - Number(held("a", "arrowleft")) : 0; const n = Math.hypot(ahead, side) || 1; ahead /= n; side /= n;
+    let ahead = this.on ? Number(held("w", "arrowup")) - Number(held("s", "arrowdown")) : 0, side = this.on ? Number(held("e")) - Number(held("q")) : 0; const n = Math.hypot(ahead, side) || 1; ahead /= n; side /= n;
     this.v.x = damp(this.v.x, (-s * ahead + c * side) * speed, 7, dt); this.v.y = damp(this.v.y, (-c * ahead - s * side) * speed, 7, dt); this.v.h = damp(this.v.h, this.on ? (Number(held(" ")) - Number(held("c"))) * (0.6 + e.h) : 0, 7, dt);
     // Walls stop the eye, but it slides along them.
     const free = (x: number, y: number) => land.high(x, y) + land.floor(x, y) < e.up || land.high(e.x, e.y) + land.floor(e.x, e.y) >= e.up;
