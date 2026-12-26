@@ -92,11 +92,12 @@ option, optgroup { background: #2b2030; color: var(--ink); }
 .tabs .tab-empires { display: none; }
 .fresh { position: absolute; top: 4px; right: 6px; width: 7px; height: 7px; border-radius: 50%; background: var(--gold); }
 .picture { position: relative; } .picture > .icon-btn { background: var(--glass); backdrop-filter: blur(14px); } .picture > .icon-btn[aria-expanded="true"] { background: var(--ink); }
-.pop { position: absolute; z-index: 5; right: 0; top: 48px; width: 292px; padding: 15px; background: rgba(24, 16, 30, .97); border-radius: 16px; display: grid; gap: 11px; animation: rise .16s ease-out; }
+.pop { position: absolute; z-index: 5; right: 0; top: 48px; width: 292px; max-height: calc(100dvh - 84px); overflow: hidden auto; scrollbar-width: thin; overscroll-behavior: contain; padding: 15px; background: rgba(24, 16, 30, .97); border-radius: 16px; display: grid; gap: 11px; animation: rise .16s ease-out; }
 .pop h3 { font: 400 22px/1 var(--display); }
 .pop [role="radiogroup"] { display: grid; gap: 4px; }
 .pop [role="radio"] { padding: 8px 12px 9px; border-radius: 12px; }
 .pop [role="radio"]:hover { background: rgba(255, 248, 234, .08); } .pop [aria-checked="true"] { background: rgba(255, 248, 234, .16); }
+.pop .card-name { color: var(--low); font-size: 13px; line-height: 1.35; }
 .pop b, .pop small { display: block; } .pop small { color: var(--low); line-height: 1.35; } .pop [aria-checked="true"] b { color: var(--gold); }
 .keys div { grid-template-columns: 1fr auto; padding: 5px 0; border: 0; font-size: 14px; } .keys dt { font-weight: 600; } .keys dd { color: var(--low); }
 @keyframes rise { from { opacity: 0; translate: 0 8px; } }
@@ -287,3 +288,7 @@ dl { margin: 0; } dl div { display: grid; grid-template-columns: 170px 1fr; gap:
   .setup { padding: 116px 18px 40px; background: linear-gradient(rgba(20, 13, 26, .62), rgba(20, 13, 26, .82) 300px); box-sizing: border-box; width: 100%; } .page { padding-top: 116px; } .cards { grid-template-columns: 1fr; } dl div { grid-template-columns: 1fr; gap: 2px; } .keys div { grid-template-columns: 1fr auto; }
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { animation: none !important; transition: none !important; } .dots i::after { width: 1.1em; } }
+
+/* Without blur behind it, glass has to be darker for its words to stay readable. */
+[data-plain] { --glass: rgba(24, 16, 30, .76); }
+[data-plain] * { backdrop-filter: none !important; }

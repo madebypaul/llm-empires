@@ -5,7 +5,7 @@ import { observe } from "../src/agents/observe.ts";
 import { parseReply } from "../src/agents/parse.ts";
 import { clumps } from "../src/client/map/grain.ts";
 import { FIELD, YARD } from "../src/client/map/kit.ts";
-import { LADDER, Pace, sharpness } from "../src/client/map/pace.ts";
+import { LADDER, LIGHT, Pace, bare, cardName, guess, sharpness } from "../src/client/map/pace.ts";
 import { POSE, personOf, poseOf, type Act } from "../src/client/map/people.ts";
 import { doing, nameOf, seen } from "../src/client/match/doing.ts";
 import { CEILING, Stroll, type Terrain } from "../src/client/match/stroll.ts";
@@ -204,6 +204,33 @@ describe("the picture down there", () => {
     const p = new Pace(), at = p.at;
     for (let i = 0; i < 300; i++) p.step(i % 100 === 50 ? 2 : 0.0165);
     expect(p.at).toBeLessThanOrEqual(at);
+  });
+
+  it("takes bigger steps the slower it is, and starts where it was told to", () => {
+    const p = new Pace(); machine(200, p, 4, 0.6); expect(p.at).toBeGreaterThanOrEqual(3);
+    const q = new Pace(3); machine(20, q, 20, 1); expect(q.at).toBe(3); expect(q.settled).toBe(true);
+  });
+
+  it("neither climbs nor falls while the page itself holds pictures back", () => {
+    const p = new Pace(2); for (let t = 0; t < 90; t += 0.02) p.step(0.02); expect(p.at).toBe(2);
+  });
+
+  it("never climbs above the least lag for a viewer who asked for it", () => {
+    const p = new Pace(); p.least = LIGHT; p.step(0.01); expect(p.at).toBe(LIGHT);
+    machine(5, p, 60); expect(p.at).toBe(LIGHT);
+    machine(400, p, 30, 0.9); expect(p.at).toBeGreaterThan(LIGHT);
+  });
+
+  it("guesses a start from the graphics card, and knows when there is none", () => {
+    const angle = (s: string) => `ANGLE (${s} Direct3D11 vs_5_0 ps_5_0, D3D11)`;
+    const strong = angle("NVIDIA, NVIDIA GeForce RTX 4070 (0x00002786)"), office = angle("Intel, Intel(R) UHD Graphics 620 (0x00005917)"), none = "ANGLE (Google, Vulkan 1.3.0 (SwiftShader Device (Subzero) (0x0000C0DE)), SwiftShader driver)";
+    expect(guess(strong)).toBe(0); expect(guess(office)).toBeGreaterThan(1); expect(guess(none)).toBe(LADDER.length - 1); expect(guess("")).toBe(0);
+    expect(bare(none)).toBe(true); expect(bare(office)).toBe(false);
+    expect(cardName(strong)).toBe("NVIDIA GeForce RTX 4070"); expect(cardName(office)).toBe("Intel UHD Graphics 620"); expect(cardName("ANGLE (Apple, ANGLE Metal Renderer: Apple M2, Unspecified Version)")).toBe("Apple M2");
+  });
+
+  it("gives up something at every step down", () => {
+    for (let i = 1; i < LADDER.length; i++) { const a = LADDER[i - 1], b = LADDER[i]; expect(b.scale).toBeLessThanOrEqual(a.scale); expect(b.rich).toBeLessThan(a.rich); expect(b.lush).toBeLessThan(a.lush); expect(b.people).toBeLessThan(a.people); expect(b.shadows).toBeGreaterThanOrEqual(a.shadows); }
   });
 
   it("never draws finer than the screen", () => {

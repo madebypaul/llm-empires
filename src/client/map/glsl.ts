@@ -24,6 +24,8 @@ export const shared = {
   uMist: { value: 0 },
   /** 1 while the eye is down among people: everything near it gets finer, and grass comes down to its true height. */
   uNear: { value: 0 },
+  /** How solid a leaf must be to be drawn at all. */
+  uCut: { value: 0.05 },
   /** Whom the eye is with, and how wide to keep the view of them clear of leaves; no width, nobody. */
   uFocus: { value: new THREE.Vector4() },
   /** Where living land ends: x, z and radius; no radius, no blight. */
@@ -36,7 +38,7 @@ export const COMMON = /* glsl */ `
 #define EMPIRES
 #define HALF ${(SIZE / 2).toFixed(1)}
 #define RIMW ${RIM.toFixed(1)}
-uniform float uTime, uHaze, uNight, uSnow, uAutumn, uShroud, uWind, uRain, uMist, uNear; uniform vec4 uFocus;
+uniform float uTime, uHaze, uNight, uSnow, uAutumn, uShroud, uWind, uRain, uMist, uNear, uCut; uniform vec4 uFocus;
 uniform vec3 uSun, uSunCol, uZenith, uHorizon, uEye, uRing;
 uniform sampler2D uNoise, uTiles;
 float n1(vec2 p) { return texture2D(uNoise, p).r; }

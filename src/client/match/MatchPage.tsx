@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { TPS } from "../../engine/rules.ts";
 import { go } from "../arena.ts";
 import { seat as townOf, type Quality, type Scene } from "../map/renderer.ts";
@@ -93,11 +93,12 @@ export function MatchPage({ store, initial = null, leave, invites = [], mine = -
       {!w ? <Notice title={store.config ? "Catching up" : "Riding to the field"}>{store.config ? `Playing through what has happened so far: ${hms((store.head?.w.tick ?? 0) / TPS)} of ${hms(store.target / TPS)}.` : "Connecting."}</Notice> : <div className="hud">
         <button className="wordmark" onClick={leave} title="Back to the front page">LLM Empires</button>
         <Status store={store} />
-        <nav className="tabs" aria-label="More about this battle">{TABS.map(([k, label, icon]) => <button key={k} className={`btn tab-${k}`} aria-pressed={!open && tab === k} onClick={() => turn(k)}><Icon name={icon} size={16} /><span>{label}</span>{k === "letters" && words > heard && tab !== k && <i className="fresh" aria-label="new" />}</button>)}<Picture /></nav>
+        <nav className="tabs" aria-label="More about this battle">{TABS.map(([k, label, icon]) => <button key={k} className={`btn tab-${k}`} aria-pressed={!open && tab === k} onClick={() => turn(k)}><Icon name={icon} size={16} /><span>{label}</span>{k === "letters" && words > heard && tab !== k && <i className="fresh" aria-label="new" />}</button>)}<Picture map={map} /></nav>
         <Ranks store={store} names={names} chosen={watch} own={playing ? store.seat : mine} choose={choose} details={details} />
         <div className="room" ref={room} aria-hidden="true" />
         <div className="centre">
           {!playing && eyes >= 0 && <p className="note"><Shield p={eyes} size={17} />Only what {names[eyes]} can see <button className="quiet" onClick={() => setEyes(-1)}><Icon name="close" size={14} />Show all</button></p>}
+          <NoCard map={map} />
           {store.link === "lost" && <p className="note bad" role="status">Connection lost. Reconnecting.</p>}
           {store.desync && <p className="note bad" role="alert">This view no longer matches the arena. Reload the page to rebuild it.</p>}
           {invites.length > 0 && w.tick < 120 * TPS && <Invites links={invites} />}
@@ -129,9 +130,17 @@ export function MatchPage({ store, initial = null, leave, invites = [], mine = -
   );
 }
 
-const QUALITY: [Quality, string, string][] = [["auto", "Auto", "Follows your screen, and draws fewer pixels if the computer struggles."], ["hd", "1080p", "Lighter work for older computers and laptops on battery."], ["uhd", "4K", "Every pixel of a large screen. Wants a strong graphics card."]];
+const QUALITY: [Quality, string, string][] = [["auto", "Auto", "Follows your screen, and draws less when the computer struggles."], ["low", "Smooth", "The least lag. A simpler picture for older computers and laptops."], ["hd", "1080p", "Full detail, but never more than 1080 lines."], ["uhd", "4K", "Every pixel of a large screen. Wants a strong graphics card."]];
 
-function Picture() {
+/** Said once: without a graphics card everything is slow, and one switch in the browser mends it. */
+const TOLD = "llm-empires:no-card";
+function NoCard({ map }: { map: RefObject<MapHandle | null> }) {
+  const [told, setTold] = useState(() => { try { return !!localStorage.getItem(TOLD); } catch { return false; } });
+  if (told || !map.current?.renderer?.bare) return null;
+  return <p className="note" role="status">Your browser is not using your graphics card, so this will lag. Turn on hardware acceleration in the browser's settings and restart it. <button className="quiet" onClick={() => { setTold(true); try { localStorage.setItem(TOLD, "1"); } catch { /* then it is said again */ } }}><Icon name="close" size={14} />Got it</button></p>;
+}
+
+function Picture({ map }: { map: RefObject<MapHandle | null> }) {
   const [open, setOpen] = useState(false), v = useSettings(), box = useRef<HTMLDivElement>(null);
   useEffect(() => {
     if (!open) return;
@@ -144,6 +153,7 @@ function Picture() {
       <button className="icon-btn" aria-label="Picture and keys" aria-expanded={open} onClick={() => setOpen(!open)}><Icon name="tune" /></button>
       {open && <div className="pop"><h3>Picture</h3>
         <div role="radiogroup" aria-label="Picture quality">{QUALITY.map(([k, label, line]) => <button key={k} role="radio" aria-checked={v.quality === k} onClick={() => setSettings({ quality: k })}><b>{label}</b><small>{line}</small></button>)}</div>
+        {map.current?.renderer?.card && <p className="card-name">{map.current.renderer.bare ? "Your browser is not using a graphics card. Turn on hardware acceleration in its settings." : `Drawn by ${map.current.renderer.card}`}</p>}
         <label className="check"><input type="checkbox" checked={v.names} onChange={(e) => setSettings({ names: e.target.checked })} />Names on the map</label>
         <h3>On the map</h3>
         <dl className="keys"><div><dt>Drag, or W and S</dt><dd>move</dd></div><div><dt>Wheel, or + and −</dt><dd>zoom</dd></div><div><dt>Right-drag, or A and D</dt><dd>turn</dd></div><div><dt>Q and E</dt><dd>slide sideways</dd></div><div><dt>H</dt><dd>home, from above</dd></div><div><dt>F</dt><dd>follow the action</dd></div><div><dt>M</dt><dd>whole map</dd></div></dl>

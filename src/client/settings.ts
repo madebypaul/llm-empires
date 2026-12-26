@@ -8,7 +8,7 @@ const KEY = "llm-empires:view", start: Settings = { quality: "auto", names: true
 const listeners = new Set<() => void>();
 let now = start;
 // Storage can be switched off, or missing altogether on a hosted page.
-try { const had = JSON.parse(localStorage.getItem(KEY) ?? "{}"); now = { quality: ["auto", "hd", "uhd"].includes(had.quality) ? had.quality : start.quality, names: had.names !== false }; } catch { /* the defaults will do */ }
+try { const had = JSON.parse(localStorage.getItem(KEY) ?? "{}"); now = { quality: ["auto", "low", "hd", "uhd"].includes(had.quality) ? had.quality : start.quality, names: had.names !== false }; } catch { /* the defaults will do */ }
 
 export const settings = () => now;
 export function setSettings(v: Partial<Settings>) {

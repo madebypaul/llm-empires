@@ -1,14 +1,18 @@
 import * as THREE from "three";
 import { SIZE } from "../../engine/rules.ts";
 import { COVER_UV, LAND_UV, TURF, landTextures, patch, shared, COMMON } from "./glsl.ts";
+import { SHADE } from "./kit.ts";
 import { GRID, RES, RIM, SPAN, makeNoise, type Land } from "./land.ts";
 
 const CHUNK = 10;
+/** Chunks along one side of a slab, which stands in for all of them when they are far away. */
+const SLAB = 4;
 
-/** The land itself, in square chunks with three levels of detail, plus far mountains and the water surface. */
+/** The land itself, in square chunks with three levels of detail that merge into slabs from afar, plus far mountains and the water surface. */
 export class Ground {
   readonly group = new THREE.Group();
   private chunks: { mesh: THREE.Mesh; x: number; z: number; lods: THREE.BufferGeometry[] }[] = [];
+  private slabs: { mesh: THREE.Mesh; x: number; z: number; parts: THREE.Mesh[] }[] = [];
   readonly tex: ReturnType<typeof landTextures>;
   readonly water: THREE.Mesh;
   private mats: THREE.Material[] = [];
@@ -46,8 +50,16 @@ export class Ground {
       const ball = new THREE.Sphere(mid, Math.hypot(CHUNK * 0.72, (hi - lo) / 2 + 0.8));
       const lods = [1, 2, 5].map((s) => { const g = new THREE.BufferGeometry(); g.setAttribute("position", attr); g.setIndex(index.get(s)!); g.boundingSphere = ball; return g; });
       const mesh = new THREE.Mesh(lods[0], mat);
-      mesh.receiveShadow = true; mesh.castShadow = hi - lo > 1.2; mesh.matrixAutoUpdate = false;
+      mesh.receiveShadow = true; mesh.castShadow = hi - lo > 1.2; if (mesh.castShadow) mesh.layers.enable(SHADE); mesh.matrixAutoUpdate = false;
       this.group.add(mesh); this.chunks.push({ mesh, x: mid.x, z: mid.z, lods });
+    }
+    const coarse = index.get(5)!.array, verts = [...new Set(coarse)], place = new Map(verts.map((v, i) => [v, i]));
+    for (let sy = 0; sy < n; sy += SLAB) for (let sx = 0; sx < n; sx += SLAB) {
+      const own = this.chunks.filter((_, i) => Math.floor((i % n) / SLAB) * SLAB === sx && Math.floor(Math.floor(i / n) / SLAB) * SLAB === sy), pos = new Float32Array(own.length * verts.length * 3), idx = new Uint16Array(own.length * coarse.length), g = new THREE.BufferGeometry();
+      own.forEach((c, k) => { const from = c.lods[0].attributes.position.array; verts.forEach((v, i) => { for (let q = 0; q < 3; q++) pos[(k * verts.length + i) * 3 + q] = from[v * 3 + q]; }); coarse.forEach((v, i) => { idx[k * coarse.length + i] = k * verts.length + place.get(v)!; }); });
+      g.setAttribute("position", new THREE.BufferAttribute(pos, 3)); g.setIndex(new THREE.BufferAttribute(idx, 1)); g.computeBoundingSphere();
+      const mesh = new THREE.Mesh(g, mat); mesh.receiveShadow = true; mesh.castShadow = own.some((c) => c.mesh.castShadow); if (mesh.castShadow) mesh.layers.enable(SHADE); mesh.matrixAutoUpdate = false; mesh.visible = false;
+      this.group.add(mesh); this.slabs.push({ mesh, x: (sx + SLAB / 2) * CHUNK - RIM, z: (sy + SLAB / 2) * CHUNK - RIM, parts: own.map((c) => c.mesh) });
     }
     this.group.add(this.far(land, mat));
     this.water = this.sea();
@@ -61,6 +73,7 @@ export class Ground {
       const g = c.lods[px > 15 ? 0 : px > 6 ? 1 : 2];
       if (c.mesh.geometry !== g) c.mesh.geometry = g;
     }
+    for (const s of this.slabs) { const far = focal / Math.max(1, Math.hypot(eye.x - s.x, eye.z - s.z, eye.y) - CHUNK * SLAB * 0.72) <= 6; s.mesh.visible = far; for (const m of s.parts) m.visible = !far; }
   }
 
   private material() {
@@ -206,7 +219,7 @@ export class Ground {
   }
 
   dispose() {
-    for (const c of this.chunks) c.lods.forEach((g) => g.dispose());
+    for (const c of this.chunks) c.lods.forEach((g) => g.dispose()); for (const s of this.slabs) s.mesh.geometry.dispose();
     this.water.geometry.dispose(); this.mats.forEach((m) => m.dispose()); Object.values(this.tex).forEach((t) => t.dispose());
   }
 }

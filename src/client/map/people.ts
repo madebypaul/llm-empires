@@ -1,6 +1,7 @@
 import * as THREE from "three";
 import { B, BONES, Flesh, GRIP, PEOPLE, REST, type V3 } from "./flesh.ts";
 import { patch } from "./glsl.ts";
+import { SHADE } from "./kit.ts";
 
 /*
  * People as they look from beside them. The map draws armies with simple figures; within a few
@@ -263,7 +264,7 @@ export class Throng {
     const had = this.pieces.get(key); if (had) return had;
     const [name, close] = key.split("/"), f = new Flesh(close === "1" ? 1 : 0.42); PEOPLE[name](f); const g = f.geometry(), geo = new THREE.InstancedBufferGeometry(); geo.index = g.index; for (const k in g.attributes) geo.setAttribute(k, g.attributes[k]);
     const at = (n: string, k: number) => { const a = new THREE.InstancedBufferAttribute(new Float32Array(ROWS * k), k); a.setUsage(THREE.DynamicDrawUsage); geo.setAttribute(n, a); return a; };
-    const mesh = new THREE.Mesh(geo, this.lit); mesh.customDepthMaterial = this.dark; mesh.frustumCulled = false; mesh.castShadow = mesh.receiveShadow = true; mesh.visible = false; this.group.add(mesh);
+    const mesh = new THREE.Mesh(geo, this.lit); mesh.customDepthMaterial = this.dark; mesh.frustumCulled = false; mesh.castShadow = mesh.receiveShadow = true; mesh.layers.enable(SHADE); mesh.visible = false; this.group.add(mesh);
     const p = { geo, mesh, row: at("iRow", 1), tint: at("iTint", 4), skin: at("iSkin", 4), hair: at("iHair", 4), n: 0 }; this.pieces.set(key, p); return p;
   }
   start() { this.rows = 0; for (const p of this.pieces.values()) p.n = 0; }

@@ -48,15 +48,18 @@ export function leafSheet(): THREE.DataTexture {
 
 /** Collects bark, leaf cards and stone into one mesh. aSheet: place on the sheet, what it is (0 bark, 1 leaf, 2 stone, 3 flower), how open to the sky. */
 class Grow {
-  pos: number[] = []; nor: number[] = []; sheet: number[] = [];
-  constructor(readonly rnd: () => number) {}
+  pos: number[] = []; nor: number[] = []; sheet: number[] = []; private cards = 0;
+  /** For a tree that stands farther off, only one leaf card in `every` is kept, and drawn larger to fill the gaps. */
+  constructor(readonly rnd: () => number, private every = 1, private swell = 1) {}
   /** A flat card from its foot along `up`, `w` wide. */
   card(at: V, up: V, side: V, cell: number, what: number, n: (p: V) => V, shade: (p: V) => number) {
+    if (this.cards++ % this.every) return; if (this.swell !== 1) { const k = this.swell; at = at.clone().addScaledVector(up, (1 - k) / 2); up = up.clone().multiplyScalar(k); side = side.clone().multiplyScalar(k); }
     const c = [at.clone().addScaledVector(side, -0.5), at.clone().addScaledVector(side, 0.5), at.clone().addScaledVector(side, 0.5).add(up), at.clone().addScaledVector(side, -0.5).add(up)], t = [[0.01, 0.99], [0.99, 0.99], [0.99, 0.01], [0.01, 0.01]];
     const N = c.map(n), H = c.map(shade); for (const i of [0, 1, 2, 0, 2, 3]) { this.pos.push(c[i].x, c[i].y, c[i].z); this.nor.push(N[i].x, N[i].y, N[i].z); this.sheet.push((t[i][0] + cell) / CELLS, t[i][1], what, H[i]); }
   }
   /** A limb through the given points, thinning from r0 to r1. */
   limb(path: V[], r0: number, r1: number, sides: number, shade: (p: V) => number, flare = 0) {
+    if (this.every > 1) { if (r0 < 0.02) return; sides = Math.min(sides, r0 > 0.06 ? 5 : 3); }
     const ring = (i: number) => { const p = path[i], d = path[Math.min(path.length - 1, i + 1)].clone().sub(path[Math.max(0, i - 1)]).normalize(), u = new THREE.Vector3().crossVectors(d, Math.abs(d.y) > 0.9 ? V(1, 0, 0) : V(0, 1, 0)).normalize(), v = new THREE.Vector3().crossVectors(d, u), k = i / (path.length - 1), r = (r0 + (r1 - r0) * k) * (i ? 1 : 1 + flare); return Array.from({ length: sides + 1 }, (_, s) => { const a = (s / sides) * 6.2832, n = u.clone().multiplyScalar(Math.cos(a)).addScaledVector(v, Math.sin(a)); return { p: p.clone().addScaledVector(n, r * (1 + (i ? 0 : flare * 0.35 * Math.cos(a * 4)))), n }; }); };
     let a = ring(0); for (let i = 1; i < path.length; i++) { const b = ring(i); for (let s = 0; s < sides; s++) for (const q of [a[s], b[s], a[s + 1], a[s + 1], b[s], b[s + 1]]) { this.pos.push(q.p.x, q.p.y, q.p.z); this.nor.push(q.n.x, q.n.y, q.n.z); this.sheet.push(0, 0, 0, shade(q.p)); } a = b; }
   }
@@ -65,8 +68,8 @@ class Grow {
 
 interface Crown { h: number; r: number; base: number; trunk: number; limbs: number; leaf: number; each: number; wander: number }
 /** Trunk, limbs, branches, and leaf sprays where the branches end. */
-function broad(o: Crown, seed: number) {
-  const { rnd } = makeNoise(seed), g = new Grow(rnd), mid = V(0, (o.h + o.base) / 2, 0), ry = (o.h - o.base) / 2, spots: V[] = [], w = () => (rnd() - 0.5) * 2;
+function broad(o: Crown, seed: number, thin: boolean) {
+  const { rnd } = makeNoise(seed), g = thin ? new Grow(rnd, 4, 1.85) : new Grow(rnd), mid = V(0, (o.h + o.base) / 2, 0), ry = (o.h - o.base) / 2, spots: V[] = [], w = () => (rnd() - 0.5) * 2;
   const open = (p: V) => { const q = p.clone().sub(mid), k = Math.min(1, Math.hypot(q.x / o.r, q.y / ry, q.z / o.r)), up = Math.max(0, Math.min(1, (p.y - o.base) / (o.h - o.base))); return Math.min(1, 0.16 + k * k * k * 0.5 + up * 0.36); };
   const dim = (p: V) => (p.y < o.base * 0.8 ? 0.75 : 0.42);
   const top = V(w() * o.wander, o.h * 0.72, w() * o.wander), stem = [0, 0.12, 0.35, 0.62, 1].map((k) => V(top.x * k * k + w() * 0.02 * k, top.y * k, top.z * k * k + w() * 0.02 * k));
@@ -84,8 +87,8 @@ function broad(o: Crown, seed: number) {
   return g.geometry();
 }
 /** A spire of drooping boughs. */
-function spruce(seed: number) {
-  const { rnd } = makeNoise(seed), g = new Grow(rnd), h = 3.25, r = 0.72; g.limb([V(0, 0, 0), V(0, 0.4, 0), V(0.01, 1.8, 0), V(0, h * 0.97, 0)], 0.075, 0.008, 6, (p) => (p.y < 0.4 ? 0.7 : 0.35), 0.5);
+function spruce(seed: number, thin: boolean) {
+  const { rnd } = makeNoise(seed), g = thin ? new Grow(rnd, 2, 1.12) : new Grow(rnd), h = 3.25, r = 0.72; g.limb([V(0, 0, 0), V(0, 0.4, 0), V(0.01, 1.8, 0), V(0, h * 0.97, 0)], 0.075, 0.008, 6, (p) => (p.y < 0.4 ? 0.7 : 0.35), 0.5);
   const tiers = 25; for (let t = 0; t < tiers; t++) { const k = t / (tiers - 1), y = 0.36 + k * (h - 0.46), L = (Math.pow(1 - k, 0.82) * r + 0.1) * (0.86 + rnd() * 0.26), n = Math.max(4, Math.round(8 - k * 4)); for (let i = 0; i < n; i++) {
     const a = (i / n) * 6.283 + t * 1.9 + rnd() * 0.4, out = V(Math.cos(a), 0, Math.sin(a)), drop = 0.42 - k * 0.62 + (rnd() - 0.5) * 0.2, l = L * (0.86 + rnd() * 0.3), up = out.clone().multiplyScalar(l * Math.cos(drop)).add(V(0, -l * Math.sin(drop), 0)), side = V(-out.z, (rnd() - 0.5) * 0.35, out.x).multiplyScalar(l * 0.86);
     const n1 = (p: V) => V(p.x, 0, p.z).normalize().multiplyScalar(0.75).add(V(0, 0.75, 0)).normalize(), sh = (p: V) => Math.min(1, 0.14 + (Math.hypot(p.x, p.z) / (r * (1 - k) + 0.12)) * 0.6 + k * 0.28), at = V(0, y, 0).addScaledVector(out, 0.015);
@@ -94,18 +97,18 @@ function spruce(seed: number) {
   return g.geometry();
 }
 /** A bare red trunk with flat plates of needles at the top. */
-function pine(seed: number) {
-  const { rnd } = makeNoise(seed), g = new Grow(rnd), w = () => (rnd() - 0.5) * 2, h = 2.95, stem = [V(0, 0, 0), V(0.03, 0.5, 0.01), V(0.02, 1.3, 0.05), V(0.09, 2.1, 0.02), V(0.05, 2.75, 0)]; g.limb(stem, 0.075, 0.018, 6, () => 0.8, 0.4);
+function pine(seed: number, thin: boolean) {
+  const { rnd } = makeNoise(seed), g = thin ? new Grow(rnd, 3, 1.6) : new Grow(rnd), w = () => (rnd() - 0.5) * 2, h = 2.95, stem = [V(0, 0, 0), V(0.03, 0.5, 0.01), V(0.02, 1.3, 0.05), V(0.09, 2.1, 0.02), V(0.05, 2.75, 0)]; g.limb(stem, 0.075, 0.018, 6, () => 0.8, 0.4);
   for (let i = 0; i < 13; i++) { const k = i / 12, a = i * 2.4, from = stem[2].clone().lerp(stem[4], 0.1 + k * 0.88), L = (0.72 - k * 0.42) * (0.75 + rnd() * 0.4), end = from.clone().add(V(Math.cos(a) * L, 0.12 + k * 0.2, Math.sin(a) * L)); g.limb([from, from.clone().lerp(end, 0.5).add(V(0, -0.03, 0)), end], 0.022, 0.006, 3, () => 0.55);
     for (let j = 0; j < 11; j++) { const b = j * 2.4 + i, q = 0.28 * Math.sqrt(j / 11), at = end.clone().add(V(Math.cos(b) * q, w() * 0.05, Math.sin(b) * q)), d = V(Math.cos(b) * 0.8, 0.35 + rnd() * 0.6, Math.sin(b) * 0.8).normalize(), l = 0.27 + rnd() * 0.08; g.card(at, d.clone().multiplyScalar(l), new THREE.Vector3().crossVectors(d, V(w(), 0.6, w())).normalize().multiplyScalar(l * 0.95), 1, 1, (p) => p.clone().sub(end).multiplyScalar(2).add(V(0, 0.75, 0)).normalize(), (p) => Math.min(1, 0.42 + (p.y - end.y) * 1.9 + k * 0.25)); } }
   void h; return g.geometry();
 }
-export function shapeOf(kind: Kind): THREE.BufferGeometry {
-  if (kind === "oak") return broad({ h: 2.6, r: 1.02, base: 0.62, trunk: 0.115, limbs: 14, leaf: 0.36, each: 9, wander: 0.12 }, 5);
-  if (kind === "beech") return broad({ h: 3.05, r: 0.8, base: 0.78, trunk: 0.09, limbs: 14, leaf: 0.34, each: 9, wander: 0.08 }, 23);
-  if (kind === "birch") return broad({ h: 2.6, r: 0.55, base: 0.85, trunk: 0.05, limbs: 11, leaf: 0.27, each: 6, wander: 0.14 }, 41);
-  if (kind === "bush") return broad({ h: 0.56, r: 0.36, base: -0.12, trunk: 0, limbs: 9, leaf: 0.17, each: 7, wander: 0 }, 61);
-  return kind === "spruce" ? spruce(11) : pine(31);
+export function shapeOf(kind: Kind, thin = false): THREE.BufferGeometry {
+  if (kind === "oak") return broad({ h: 2.6, r: 1.02, base: 0.62, trunk: 0.115, limbs: 14, leaf: 0.36, each: 9, wander: 0.12 }, 5, thin);
+  if (kind === "beech") return broad({ h: 3.05, r: 0.8, base: 0.78, trunk: 0.09, limbs: 14, leaf: 0.34, each: 9, wander: 0.08 }, 23, thin);
+  if (kind === "birch") return broad({ h: 2.6, r: 0.55, base: 0.85, trunk: 0.05, limbs: 11, leaf: 0.27, each: 6, wander: 0.14 }, 41, thin);
+  if (kind === "bush") return broad({ h: 0.56, r: 0.36, base: -0.12, trunk: 0, limbs: 9, leaf: 0.17, each: 7, wander: 0 }, 61, thin);
+  return kind === "spruce" ? spruce(11, thin) : pine(31, thin);
 }
 export function grassShape(cell: 2 | 3): THREE.BufferGeometry {
   const g = new Grow(makeNoise(3).rnd); for (let i = 0; i < 3; i++) { const a = (i / 3) * Math.PI + 0.3; g.card(V(0, -0.03, 0), V(0, 0.5, 0), V(Math.cos(a) * 0.72, 0, Math.sin(a) * 0.72), cell, cell === 3 ? 3 : 1, () => V(0, 1, 0), () => 0.85); } return g.geometry();
@@ -113,7 +116,7 @@ export function grassShape(cell: 2 | 3): THREE.BufferGeometry {
 /** Boulders lying together, and what is left where a tree was cut. */
 export function rockShape(): THREE.BufferGeometry {
   const { rnd, noise } = makeNoise(77), g = new Grow(rnd);
-  for (const [x, z, r] of [[0, 0, 0.3], [0.36, 0.14, 0.17], [-0.3, 0.22, 0.13], [0.1, -0.34, 0.1]]) { const s = new THREE.IcosahedronGeometry(1, 3), p = s.attributes.position, q: V[] = []; for (let i = 0; i < p.count; i++) { const v = V(p.getX(i), p.getY(i), p.getZ(i)), k = 1 + noise(v.x * 1.1 + x * 9, v.z * 1.1 + v.y * 2) * 0.55 + noise(v.x * 3 + 4, v.y * 3 + v.z * 2) * 0.2 + noise(v.x * 8 + v.y * 3, v.z * 8 - v.y * 5) * 0.07; q.push(V(x + v.x * r * k, v.y * r * k * 0.72 + r * 0.32, z + v.z * r * k)); }
+  for (const [x, z, r] of [[0, 0, 0.3], [0.36, 0.14, 0.17], [-0.3, 0.22, 0.13], [0.1, -0.34, 0.1]]) { const s = new THREE.IcosahedronGeometry(1, r > 0.2 ? 2 : 1), p = s.attributes.position, q: V[] = []; for (let i = 0; i < p.count; i++) { const v = V(p.getX(i), p.getY(i), p.getZ(i)), k = 1 + noise(v.x * 1.1 + x * 9, v.z * 1.1 + v.y * 2) * 0.55 + noise(v.x * 3 + 4, v.y * 3 + v.z * 2) * 0.2 + noise(v.x * 8 + v.y * 3, v.z * 8 - v.y * 5) * 0.07; q.push(V(x + v.x * r * k, v.y * r * k * 0.72 + r * 0.32, z + v.z * r * k)); }
     for (let i = 0; i < q.length; i += 3) { const n = q[i + 1].clone().sub(q[i]).cross(q[i + 2].clone().sub(q[i])).normalize(); for (const v of [q[i], q[i + 1], q[i + 2]]) { g.pos.push(v.x, v.y, v.z); const m = n.clone().multiplyScalar(0.3).add(v.clone().sub(V(x, r * 0.3, z)).normalize().multiplyScalar(0.75)).normalize(); g.nor.push(m.x, m.y, m.z); g.sheet.push(0, 0, 2, Math.min(1, 0.45 + v.y / r)); } } }
   return g.geometry();
 }

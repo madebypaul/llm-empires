@@ -1,5 +1,6 @@
 import * as THREE from "three";
 import { COMMON, shared } from "./glsl.ts";
+import { SHADE, type View } from "./kit.ts";
 
 const mixc = (a: number[], b: number[], t: number) => a.map((v, i) => v + (b[i] - v) * t);
 const smooth = (a: number, b: number, v: number) => { const t = Math.max(0, Math.min(1, (v - a) / (b - a))); return t * t * (3 - 2 * t); };
@@ -14,7 +15,7 @@ export class Heavens {
   readonly dir = new THREE.Vector3(0.6, 0.5, 0.3);
 
   constructor() {
-    this.sun.castShadow = true;
+    this.sun.castShadow = true; this.sun.shadow.camera.layers.set(SHADE);
     const s = this.sun.shadow; s.mapSize.set(2048, 2048); s.bias = -0.0006; s.normalBias = 0.05; s.radius = 1.6;
     this.group.add(this.sun, this.sun.target, this.fill);
     const m = new THREE.ShaderMaterial({
@@ -73,11 +74,12 @@ export class Heavens {
   }
 
   /** Aim one crisp shadow map at what the camera looks at, moved in whole texels so edges stay still. */
-  aim(focus: THREE.Vector3, reach: number, fine = false, size = 2048) {
+  aim(focus: THREE.Vector3, reach: number, view: View, fine = false, size = 2048) {
     if (this.sun.shadow.mapSize.x !== size) { this.sun.shadow.mapSize.set(size, size); this.sun.shadow.map?.dispose(); this.sun.shadow.map = null; }
     const s = this.sun.shadow, r = fine ? reach : Math.round(reach / 4) * 4 + 4, texel = (r * 2) / s.mapSize.x, up = new THREE.Vector3(0, 1, 0);
-    const x = new THREE.Vector3().crossVectors(up, this.dir).normalize(), y = new THREE.Vector3().crossVectors(this.dir, x);
-    const u = Math.round(focus.dot(x) / texel) * texel, v = Math.round(focus.dot(y) / texel) * texel, c = x.multiplyScalar(u).addScaledVector(y, v).addScaledVector(this.dir, focus.dot(this.dir));
+    const x = new THREE.Vector3().crossVectors(up, this.dir).normalize(), y = new THREE.Vector3().crossVectors(this.dir, x), X = x.clone(), Y = y.clone();
+    const u = Math.round(focus.dot(x) / texel) * texel, v = Math.round(focus.dot(y) / texel) * texel; view.lamp = [u, v, r, this.dir.x, this.dir.y, this.dir.z]; view.lit = (a, b, d, w) => Math.abs(a * X.x + b * X.y + d * X.z - u) < r + w && Math.abs(a * Y.x + b * Y.y + d * Y.z - v) < r + w;
+    const c = x.multiplyScalar(u).addScaledVector(y, v).addScaledVector(this.dir, focus.dot(this.dir));
     this.sun.target.position.copy(c); this.sun.position.copy(c).addScaledVector(this.dir, r * 1.6 + (fine ? 16 : 40)); this.sun.target.updateMatrixWorld(); this.sun.updateMatrixWorld();
     const k = s.camera; if (k.right !== r) { k.left = k.bottom = -r; k.right = k.top = r; } k.near = 1; k.far = r * 3.4 + (fine ? 30 : 80); s.bias = fine ? -0.00012 : -0.0006; k.updateProjectionMatrix();
     s.normalBias = fine ? texel * 0.9 : Math.max(0.02, texel * 1.4);
@@ -119,26 +121,29 @@ export class Finish {
         gl_FragColor = vec4(S, T); }`);
     Object.assign(this.beams.uniforms, shared, { d: { value: null }, inv: { value: new THREE.Matrix4() }, world: { value: new THREE.Matrix4() }, toSun: { value: new THREE.Matrix4() }, sm: { value: null }, has: { value: 0 } });
     this.blend = mk({ a: null, px: new THREE.Vector2() }, `uniform sampler2D a; uniform vec2 px; void main() { vec3 c = vec3(0.0); for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) c += texture2D(a, vUv + vec2(x, y) * px).rgb * (x == 0 ? 2.0 : 1.0) * (y == 0 ? 2.0 : 1.0); gl_FragColor = vec4(c / 16.0, 1.0); }`, { blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneFactor, transparent: true });
-    this.last = mk({ a: null, b: null, o: null, v: null, vpx: new THREE.Vector2(), ao: 1, opx: new THREE.Vector2(), k: 1, t: 0, px: new THREE.Vector2() }, `uniform sampler2D a, b, o, v; uniform float k, t, ao; uniform vec2 px, opx, vpx;
+    this.last = mk({ a: null, b: null, o: null, v: null, vpx: new THREE.Vector2(), ao: 1, thick: 1, opx: new THREE.Vector2(), k: 1, t: 0, px: new THREE.Vector2() }, `uniform sampler2D a, b, o, v; uniform float k, t, ao, thick; uniform vec2 px, opx, vpx;
       vec3 aces(vec3 x) { x = mat3(0.59719,0.076,0.0284,0.35458,0.90834,0.13383,0.04823,0.01566,0.83777) * x; x = (x * (x + 0.0245786) - 0.000090537) / (x * (0.983729 * x + 0.4329510) + 0.238081); return clamp(mat3(1.60475,-0.10208,-0.00327,-0.53108,1.10813,-0.07276,-0.07367,-0.00605,1.07602) * x, 0.0, 1.0); }
       void main() { vec3 c = texture2D(a, vUv).rgb; vec3 n = texture2D(a, vUv + vec2(px.x, 0.0)).rgb + texture2D(a, vUv - vec2(px.x, 0.0)).rgb + texture2D(a, vUv + vec2(0.0, px.y)).rgb + texture2D(a, vUv - vec2(0.0, px.y)).rgb; c = max(c + clamp((c - n * 0.25) * 0.42, -0.12, 0.12), 0.0);
         if (ao > 0.5) { float s = 0.0; for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) s += texture2D(o, vUv + (vec2(x, y) * 1.4) * opx).r; s /= 9.0; c *= mix(1.0, mix(s, 1.0, smoothstep(0.8, 3.0, dot(c, vec3(0.33)))), 0.85); }
-        { vec4 m = vec4(0.0); for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) m += texture2D(v, vUv + vec2(x, y) * 1.5 * vpx); m /= 9.0; c = c * m.a + m.rgb; }
+        if (thick > 0.5) { vec4 m = vec4(0.0); for (int y = -1; y <= 1; y++) for (int x = -1; x <= 1; x++) m += texture2D(v, vUv + vec2(x, y) * 1.5 * vpx); m /= 9.0; c = c * m.a + m.rgb; }
         c += texture2D(b, vUv).rgb * 0.085; c *= k * 1.22; c = aces(c); float l = dot(c, vec3(0.2126, 0.7152, 0.0722)); c = mix(vec3(l), c, 1.18); c = mix(c, c * c * (3.0 - 2.0 * c), 0.34); c = mix(c * vec3(0.965, 0.985, 1.05), c * vec3(1.03, 1.0, 0.955), smoothstep(0.08, 0.62, l));
         vec2 q = vUv - 0.5; c *= 1.0 - dot(q, q) * 0.26; c = mix(c * 12.92, 1.055 * pow(max(c, vec3(1e-5)), vec3(1.0 / 2.4)) - 0.055, step(0.0031308, c));
         c += (fract(sin(dot(gl_FragCoord.xy + t, vec2(12.9898, 78.233))) * 43758.5453) - 0.5) * 0.014; gl_FragColor = vec4(c, 1.0); }`);
     this.scene.add(this.quad); this.quad.frustumCulled = false;
   }
   /** Light in the air; the first thing to go on a slow machine. */
-  glow = true; private dim = false;
-  size(w: number, h: number) { this.main.setSize(w, h); this.occ.setSize(Math.max(2, w >> 1), Math.max(2, h >> 1)); this.air.setSize(Math.max(2, w >> 1), Math.max(2, h >> 1)); this.small.forEach((t, i) => t.setSize(Math.max(2, w >> (i + 1)), Math.max(2, h >> (i + 1)))); this.dim = false; }
+  glow = true;
+  /** Samples for each pixel along edges. With one alone, leaves are cut out hard and the colors kept in half the room. */
+  set smooth(n: number) {
+    if (this.main.samples === n) return; const t = this.main.texture, light = n < 4; this.main.samples = n; t.format = light ? THREE.RGBFormat : THREE.RGBAFormat; t.type = light ? THREE.UnsignedInt101111Type : THREE.HalfFloatType; this.main.dispose(); shared.uCut.value = n ? 0.05 : 0.5;
+  }
+  size(w: number, h: number) { this.main.setSize(w, h); this.occ.setSize(Math.max(2, w >> 1), Math.max(2, h >> 1)); this.air.setSize(Math.max(2, w >> 1), Math.max(2, h >> 1)); this.small.forEach((t, i) => t.setSize(Math.max(2, w >> (i + 1)), Math.max(2, h >> (i + 1)))); }
   render(r: THREE.WebGLRenderer, scene: THREE.Scene, cam: THREE.PerspectiveCamera, exposure: number, reach: number, sun: THREE.DirectionalLight, to: THREE.WebGLRenderTarget | null = null) {
     r.setRenderTarget(this.main); r.clear(); r.render(scene, cam);
     const pass = (m: THREE.ShaderMaterial, t: THREE.WebGLRenderTarget | null) => { this.quad.material = m; r.setRenderTarget(t); r.render(this.scene, this.cam); };
     if (this.rich) { const u = this.shade.uniforms; u.d.value = this.main.depthTexture; u.px.value.set(1 / this.main.width, 1 / this.main.height); u.inv.value = cam.projectionMatrixInverse; u.proj.value = cam.projectionMatrix; u.r.value = reach; pass(this.shade, this.occ); }
-    if (this.glow) { const u = this.beams.uniforms, m = sun.shadow.map; u.d.value = this.main.depthTexture; u.inv.value = cam.projectionMatrixInverse; u.world.value = cam.matrixWorld; u.toSun.value = sun.shadow.matrix; u.sm.value = m?.depthTexture ?? null; u.has.value = m?.depthTexture?.compareFunction ? 1 : 0; pass(this.beams, this.air); this.dim = false; }
-    else if (!this.dim) { const was = r.getClearColor(new THREE.Color()).clone(), a = r.getClearAlpha(); r.setClearColor(0, 1); r.setRenderTarget(this.air); r.clear(); r.setClearColor(was, a); this.dim = true; }
-    { this.last.uniforms.v.value = this.air.texture; this.last.uniforms.vpx.value.set(1 / this.air.width, 1 / this.air.height); }
+    if (this.glow) { const u = this.beams.uniforms, m = sun.shadow.map; u.d.value = this.main.depthTexture; u.inv.value = cam.projectionMatrixInverse; u.world.value = cam.matrixWorld; u.toSun.value = sun.shadow.matrix; u.sm.value = m?.depthTexture ?? null; u.has.value = m?.depthTexture?.compareFunction ? 1 : 0; pass(this.beams, this.air); }
+    { this.last.uniforms.thick.value = this.glow ? 1 : 0; this.last.uniforms.v.value = this.air.texture; this.last.uniforms.vpx.value.set(1 / this.air.width, 1 / this.air.height); }
     this.last.uniforms.o.value = this.occ.texture; this.last.uniforms.ao.value = this.rich ? 1 : 0; this.last.uniforms.opx.value.set(1 / this.occ.width, 1 / this.occ.height);
     let from = this.main;
     this.small.forEach((t, i) => { this.down.uniforms.a.value = from.texture; this.down.uniforms.px.value.set(1 / from.width, 1 / from.height); this.down.uniforms.first.value = i ? 0 : 1; pass(this.down, t); from = t; });

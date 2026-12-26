@@ -4,7 +4,7 @@ import type { Building, Fx, Unit, World } from "../../engine/types.ts";
 import { N, T } from "../../engine/types.ts";
 import { COMMON, shared } from "./glsl.ts";
 import { Grain } from "./grain.ts";
-import { BUILDS, Crowd, FOLK, HOUSES, PROPS, SMOKE, Shape, YARD, kitMaterials } from "./kit.ts";
+import { BUILDS, Crowd, FOLK, HOUSES, PROPS, SMOKE, Shape, View, YARD, kitMaterials } from "./kit.ts";
 import { footing, heightAt, type Land } from "./land.ts";
 import { TINCTURES } from "./palette.ts";
 import { CLOSE, MOUNT, POSE, SADDLE, Throng, blend, cycle, personOf, poseOf, type Act, type Load, type Person, type Pose } from "./people.ts";
@@ -103,14 +103,16 @@ export class Actors {
   private shots: Shot[] = []; private fallen: Fallen[] = [];
   private tints = TINCTURES.map((t) => new THREE.Color(t.main)); private white = new THREE.Color(1, 1, 1);
   private clock = -1; private doneFx = 0; private emitAt = 0;
-  readonly shapes: Record<string, THREE.BufferGeometry> = {};
+  readonly shapes: Record<string, THREE.BufferGeometry> = {}; readonly plain: Record<string, THREE.BufferGeometry> = {}; readonly bulk: Record<string, THREE.BufferGeometry> = {};
+  /** What can be seen this frame; whoever draws sets it first. */
+  readonly view = new View();
   /** Height of each building, in tiles. */
   readonly tall: Record<string, number> = {};
 
   constructor() {
     for (const [set, big] of [[FOLK, 96], [BUILDS, 24], [PROPS, 48]] as const) for (const k in set) {
-      const s = new Shape(); set[k](s); this.shapes[k] = s.geometry(); this.shapes[k].computeBoundingBox(); this.tall[k] = this.shapes[k].boundingBox!.max.y;
-      const c = (this.crowd[k] = new Crowd(this.shapes[k], this.mats, big, k !== "fish" && k !== "arrow" && k !== "chain")); this.group.add(c.mesh);
+      const s = new Shape(), far = new Shape(1), high = new Shape(2); for (const q of [s, far, high]) set[k](q); this.shapes[k] = s.geometry(); this.shapes[k].computeBoundingBox(); this.tall[k] = this.shapes[k].boundingBox!.max.y; this.plain[k] = far.pos.length ? far.geometry() : this.shapes[k]; this.bulk[k] = high.pos.length ? high.geometry() : this.plain[k];
+      const c = (this.crowd[k] = new Crowd(this.shapes[k], this.plain[k], this.bulk[k], this.mats, this.view, big, k !== "fish" && k !== "arrow" && k !== "chain")); this.group.add(...c.meshes);
     }
     this.group.add(this.puffs.mesh, this.throng.group, this.grain.group);
   }
@@ -167,7 +169,7 @@ export class Actors {
       const stand = (X: number, G: number, Y: number, big: number, yaw: number, seed: number, j: number, hit: number, shown: number) => {
         const simple = () => this.crowd[u.type]?.add(X, G + hop, Y, big, yaw, body.walk + j, body.stride * 0.5, hit, this.tints[u.owner], solid, 99, 0, 0, 1);
         const off = Math.hypot(X - eye.x, G - eye.y, Y - eye.z), px = (big * s.focal) / Math.max(0.2, off);
-        if (!trades || px < JOINTED) return simple();
+        if (!trades || px < JOINTED || !this.view.sees(X, G + big * 0.5, Y, big * 0.9)) return simple();
         const horse = MOUNT[u.type], lift = horse ? SADDLE.up * big + hop : 0, back = horse ? SADDLE.back * big : 0;
         near.push({ off, px, type: u.type, id: seed, ...trades, blow: shown, b: body, phase: j, x: X + Math.sin(yaw) * back, y: G + lift, z: Y + Math.cos(yaw) * back, yaw, size: horse ? big * SADDLE.tall : big, owner: u.owner, solid, far: simple,
           under: horse ? () => this.crowd[horse].add(X, G + hop, Y, big, yaw, body.walk + j, body.stride * 0.5, 0, this.tints[u.owner], solid, 99, 0, 0, 1) : undefined });
@@ -214,7 +216,7 @@ export class Actors {
         const key = `${n.act}/${n.load}`; if (b.act !== key) { b.from.set(b.act ? b.last : p); b.mix = b.act ? 0 : 1; b.act = key; }
         if (b.mix < 1) { b.mix = Math.min(1, b.mix + Math.max(flow, 0.001) / 0.4); const e = b.mix * b.mix * (3 - 2 * b.mix); p = blend(b.from, p, e, p); } b.last.set(p);
       }
-      if (!this.throng.add(who, n.tool, n.load, p, n, this.tints[n.owner], n.solid, n.px > FACED && i < fine)) n.far(); else n.under?.();
+      if (!this.throng.add(who, n.tool, n.load, p, n, this.tints[n.owner], n.solid, n.px * this.view.rich > FACED && i < fine)) n.far(); else n.under?.();
     });
     if (!near.length) this.throng.warm();
 
@@ -337,5 +339,5 @@ export class Actors {
     if (r < 0.3) this.puffs.emit(x, y + 0.3, z, { v: [0.25 + Math.random() * 0.4, 1.0 + Math.random(), (Math.random() - 0.5) * 0.6], life: 2.4, s0: 0.03, s1: 0.01, c: [6, 2.4, 0.5], a: 1, glow: 1.5 });
     if (r > 0.6) this.puffs.emit(x, y + 0.8 * k, z, { v: [0.36, 0.72, 0.06], life: 7.5, s0: 0.45 * k, s1: 3.4 * k, c: [0.082, 0.078, 0.075], a: 0.5 });
   }
-  dispose() { this.throng.dispose(); this.grain.dispose(); Object.values(this.shapes).forEach((g) => g.dispose()); this.mats.lit.dispose(); this.mats.dark.dispose(); }
+  dispose() { this.throng.dispose(); this.grain.dispose(); [...Object.values(this.shapes), ...Object.values(this.plain), ...Object.values(this.bulk)].forEach((g) => g.dispose()); this.mats.lit.dispose(); this.mats.dark.dispose(); }
 }

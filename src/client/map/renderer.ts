@@ -10,7 +10,7 @@ import { Finish, Heavens, Weather } from "./heavens.ts";
 import { firstMet, footing, landKey, relief, shaping, type Land } from "./land.ts";
 import { Overlay } from "./overlay.ts";
 import { YARD } from "./kit.ts";
-import { Pace, sharpness } from "./pace.ts";
+import { LADDER, LIGHT, Pace, bare, cardName, guess, sharpness, type Rung } from "./pace.ts";
 import { TINCTURES } from "./palette.ts";
 import { Turf } from "./turf.ts";
 
@@ -47,8 +47,8 @@ export interface Scene {
   room?: [number, number, number, number];
 }
 
-/** auto follows the screen and the speed of the machine; hd draws at most 1080 lines; uhd draws every pixel of the screen, up to 4K. */
-export type Quality = "auto" | "hd" | "uhd";
+/** auto follows the screen and the speed of the machine; low draws as little as still looks like the place; hd draws at most 1080 lines; uhd draws every pixel of the screen, up to 4K. */
+export type Quality = "auto" | "low" | "hd" | "uhd";
 const FOV = 32, NEAR_FOV = 50, TAN = Math.tan((FOV * Math.PI) / 360);
 /** Zoom that a walking eye counts as, for everything sized by zoom. */
 const BESIDE = 110;
@@ -63,8 +63,11 @@ class Stage {
   ground: Ground | null = null; flora: Flora | null = null; turf: Turf | null = null; land: Land | null = null;
   readonly tiles = new THREE.DataTexture(new Uint8Array(SIZE * SIZE * 4), SIZE, SIZE);
   readonly soft = new Float32Array(SIZE * SIZE * 4);
+  /** The name of the graphics card, as far as the browser tells. */
+  readonly card: string;
   constructor() {
     this.gl = new THREE.WebGLRenderer({ antialias: false, powerPreference: "high-performance", stencil: false });
+    { const g = this.gl.getContext(), more = g.getExtension("WEBGL_debug_renderer_info"); this.card = String(g.getParameter(more ? more.UNMASKED_RENDERER_WEBGL : g.RENDERER) ?? ""); }
     this.gl.shadowMap.enabled = true; this.gl.shadowMap.type = THREE.PCFShadowMap; this.gl.outputColorSpace = THREE.LinearSRGBColorSpace; this.gl.setPixelRatio(1);
     this.tiles.magFilter = this.tiles.minFilter = THREE.LinearFilter; this.tiles.needsUpdate = true;
     shared.uNoise.value = noiseTexture(); shared.uTiles.value = this.tiles;
@@ -78,6 +81,11 @@ class Stage {
 let stage: Stage | null | undefined;
 const theStage = () => { if (stage === undefined) { try { stage = new Stage(); } catch { stage = null; } } return stage; };
 let lands: Land[] = [];
+
+// Where this machine ran smoothly last time, so that nobody sits through the way down twice.
+const PACE = "llm-empires:pace";
+const recall = (card: string) => { try { const had = JSON.parse(localStorage.getItem(PACE) ?? "{}"); if (had.card === card && LADDER[had.at]) return had.at as number; } catch { /* a guess will do */ } return guess(card); };
+const keep = (card: string, at: number) => { try { localStorage.setItem(PACE, JSON.stringify({ card, at })); } catch { /* then it is found again */ } };
 
 /** The whole picture for one map view: landscape below, lettering above. */
 export class Renderer {
@@ -93,16 +101,23 @@ export class Renderer {
   /** Set to hold the weather still, for pictures; otherwise showers follow the clock. */
   rain: number | null = null;
   /** How much this machine is asked for. */
-  readonly pace = new Pace(); private count = 0;
+  /** Seconds between pictures when the page draws fewer than it could; then the time between them says nothing about the machine. */
+  rest = 0;
+  readonly pace: Pace; private count = 0; private kept = -1; private owed = 0; private still = false;
   private lastAt = 0; private lastSync = -1e9; private sized = "";
   private ray = new THREE.Raycaster(); private tmp = new THREE.Vector3(); private start = performance.now();
 
   constructor(readonly host: HTMLElement) {
+    this.pace = new Pace(this.stage ? recall(this.stage.card) : 0); this.kept = this.pace.at;
     if (this.stage) host.appendChild(this.stage.gl.domElement);
     else { this.flat = document.createElement("canvas"); this.flatC = this.flat.getContext("2d"); host.appendChild(this.flat); }
     host.appendChild(this.paper);
     if (this.stage) { const tall = this.stage.actors.tall; this.over.tall = (t) => tall[t] ?? 2; }
   }
+  /** Whether the browser has no graphics card to draw with. */
+  get bare() { return !this.stage || bare(this.stage.card); }
+  get card() { return this.stage ? cardName(this.stage.card) : ""; }
+  get rung(): Rung { return this.pace.rung; }
   get land() { return this.stage?.land ?? lands[0] ?? null; }
 
   resize(w: number, h: number, dpr = Math.min(2, window.devicePixelRatio || 1)) {
@@ -137,7 +152,7 @@ export class Renderer {
     return { d: reach, y, z, k: v && v.k > 0 ? v.k * v.k * (3 - 2 * v.k) : 0 };
   }
   private low = new THREE.Quaternion(); private turned = new THREE.Euler(); private spot = new THREE.Vector3();
-  private world: World | null = null; private dim = 0.4;
+  private sight = new THREE.Matrix4(); private world: World | null = null; private dim = 0.4;
   /** The lay of the land for an eye that walks on it: the ground, and how high the wall, trunk or rock on a spot is. */
   readonly terrain = {
     floor: (x: number, y: number) => (this.stage?.land ? footing(this.stage.land, Math.max(-25, Math.min(SIZE + 25, x)), Math.max(-25, Math.min(SIZE + 25, y))) : 0),
@@ -202,7 +217,7 @@ export class Renderer {
       if (!l) return false;
       this.job = null; lands = [l, ...lands].slice(0, 2);
     }
-    this.stage?.raise(l, w); this.lastSync = -1e9; this.ready = 1;
+    this.stage?.raise(l, w); this.lastSync = -1e9; this.ready = 1; this.firstPaint = true;
     return true;
   }
 
@@ -211,7 +226,8 @@ export class Renderer {
     if (!this.prepare(w)) return;
     if (!this.stage) return this.plain(cam, s);
     const st = this.stage, clock = (now - this.start) / 1000;
-    if (!document.hidden) this.pace.step(dt); this.fitSize(); const rung = this.pace.rung;
+    this.pace.least = this.quality === "low" ? LIGHT : 0; if (!document.hidden) this.pace.step(dt < this.rest * 1.4 ? 0.02 : dt); const rung = this.rung, full = this.quality === "uhd", rich = full ? Math.max(1, rung.rich * 1.35) : rung.rich; this.fitSize(rung);
+    if (!this.pace.least && !this.rest && this.pace.at !== this.kept && this.pace.settled) keep(st.card, (this.kept = this.pace.at));
     const { d, y, z, k } = this.pose(cam), eye = st.cam.position, focal = this.height / (2 * Math.tan((st.cam.fov * Math.PI) / 360));
     st.sky.set((dayPhase(w.tick + s.frac) + 0.02) % 1, season(w.tick + s.frac), this.rain ?? Heavens.shower((w.tick + s.frac) / TPS)); st.weather.aim(st.cam, d);
     shared.uTime.value = s.calm ? clock * 0.25 : clock; shared.uWind.value = s.calm ? 0.25 : 1; shared.uEye.value.copy(eye); shared.uShroud.value = s.eyes >= 0 ? 1 : 0;
@@ -220,24 +236,28 @@ export class Renderer {
     const ring = ringAt(w.blight, w.tick + s.frac); shared.uRing.value.set(ring.x, ring.y, w.tick >= (w.blight[0]?.from ?? 1e9) ? ring.r : 0);
     // Among people the shadows gather close ahead, sharp enough for fingers and spokes.
     const wide = Math.max(9, Math.min(120, (this.width / cam.z) * 0.62 + 4)), ahead = st.cam.getWorldDirection(new THREE.Vector3()), low = this.spot.clone().addScaledVector(ahead.setY(0).normalize(), 5.5);
-    st.sky.aim(this.tmp.set(cam.x, y, cam.y).lerp(new THREE.Vector3(eye.x, y, eye.z), 0.08).lerp(low, k).clone(), wide + ((rung.crisp ? 9 : 7) - wide) * k, k > 0.5, k > 0.5 && rung.crisp ? 4096 : 2048);
+    st.sky.aim(this.tmp.set(cam.x, y, cam.y).lerp(new THREE.Vector3(eye.x, y, eye.z), 0.08).lerp(low, k).clone(), wide + ((rung.foot > 2048 ? 9 : 7) - wide) * k, st.actors.view, k > 0.5, k > 0.5 ? rung.foot : rung.map);
     if (Math.abs(w.tick - this.lastSync) > TPS) { this.lastSync = w.tick; st.flora!.sync(w); }
     this.paint(w, s.eyes, dt);
-    st.ground!.detail(eye, focal); st.flora!.detail(eye, focal, this.quality === "uhd" ? 1.35 : 0.6 + rung.lush * 0.4); st.turf!.aim(focal, k, rung.lush);
+    const view = st.actors.view; view.eye.copy(eye); view.focal = focal; view.rich = rich; view.frustum.setFromProjectionMatrix(this.sight.multiplyMatrices(st.cam.projectionMatrix, st.cam.matrixWorldInverse));
+    st.ground!.detail(eye, focal * Math.min(1, 0.4 + rich * 0.6)); st.flora!.detail(view, rich, k > 0.5 ? rung.leafy : 0); st.turf!.aim(st.cam, focal, k, rung.lush);
     const vis = s.eyes >= 0 ? w.vis[s.eyes] : null;
     const sees = (u: Unit) => s.eyes < 0 || u.owner === s.eyes || (vis![Math.floor(u.y) * SIZE + Math.floor(u.x)] === 2 && !u.hidden);
     const lit = (b: Building) => { for (let j = b.y; j < b.y + b.h; j++) for (let i = b.x; i < b.x + b.w; i++) if (vis![j * SIZE + i] === 2) return true; return false; };
     st.actors.update({ world: w, frac: s.frac, eyes: s.eyes, ghosted: (u) => u.hidden, sees, lit, zoom: z, calm: !!s.calm, focal, faces: rung.people, lush: k > 0.5 ? rung.lush : 0, trunk: (x, y) => st.flora!.trunk(x, y) }, st.land!, dt, eye);
     const map = st.gl.shadowMap; map.autoUpdate = false; map.needsUpdate = this.count++ % rung.shadows === 0;
-    st.finish.glow = rung.air; if (this.pace.at > 4) st.weather.mesh.visible = false;
-    st.finish.rich = this.quality === "uhd" || rung.shade; st.finish.render(st.gl, st.scene, st.cam, st.sky.exposure * (1 + this.dim * 0.95 * k), Math.max(0.55, 14 / cam.z) * (1 - k) + 0.2 * k, st.sky.sun);
+    st.finish.glow = rung.air; if (!rung.smooth) st.weather.mesh.visible = false;
+    st.finish.smooth = rung.smooth; st.finish.rich = rung.shade; st.finish.render(st.gl, st.scene, st.cam, st.sky.exposure * (1 + this.dim * 0.95 * k), Math.max(0.55, 14 / cam.z) * (1 - k) + 0.2 * k, st.sky.sun);
     this.world = w;
     // Down among people the world speaks for itself: no names, bars or lines over it.
     if (k > 0.3) this.over.wipe(this.width, this.height, this.dpr); else this.over.draw(this.width, this.height, this.dpr, cam.z, s, this.project, Actors.folk(cam.z), sees, lit, clock);
   }
 
   /** Roads, worn ground, sight and firelight, eased so that nothing pops. */
-  private paint(w: World, eyes: number, dt: number) {
+  private paint(w: World, eyes: number, passed: number) {
+    // Nothing here moves fast, so a few times a second is plenty, and nothing is sent while nothing changes.
+    this.owed += passed; if (!this.firstPaint && (this.owed < 0.07 || (this.still && w.tick === this.wantAt && eyes === this.wantFor))) return;
+    const dt = this.owed; this.owed = 0; const again = w.tick !== this.wantAt || eyes !== this.wantFor; this.wantFor = eyes;
     const st = this.stage!, d = st.tiles.image.data as Uint8Array, f = st.soft, k = 1 - Math.exp(-dt * 2.2), want = this.want, vis = eyes >= 0 ? w.vis[eyes] : null;
     if (w.tick !== this.wantAt) {
       this.wantAt = w.tick; want.fill(0);
@@ -245,15 +265,15 @@ export class Renderer {
       const around = (b: Building, r: number, ch: number, v: number) => { for (let y = Math.max(0, b.y - r); y < Math.min(SIZE, b.y + b.h + r); y++) for (let x = Math.max(0, b.x - r); x < Math.min(SIZE, b.x + b.w + r); x++) { const q = Math.max(b.x - x, x - b.x - b.w + 1, b.y - y, y - b.y - b.h + 1, 0), i = (y * SIZE + x) * 4 + ch; want[i] = Math.max(want[i], v * (1 - q / (r + 1)) ** 1.4); } };
       for (const b of w.buildings) { around(b, 1, 1, b.type === "farm" ? 235 : 215); if (b.done >= b.need && b.type !== "farm" && b.type !== "storehouse") around(b, b.type === "keep" ? 4 : 3, 3, b.type === "tower" || b.type === "house" ? 130 : 215); else if (b.hp < BUILDINGS[b.type].hp * 0.55 && b.done >= b.need) around(b, 4, 3, 255); }
     }
-    for (let i = 0, n = SIZE * SIZE; i < n; i++) { const o = i * 4; want[o + 2] = vis ? (vis[i] === 2 ? 255 : vis[i] ? 118 : 0) : 255; }
+    if (again) for (let i = 0, n = SIZE * SIZE; i < n; i++) { const o = i * 4; want[o + 2] = vis ? (vis[i] === 2 ? 255 : vis[i] ? 118 : 0) : 255; }
     const snap = this.firstPaint; this.firstPaint = false;
-    for (let i = 0; i < f.length; i++) { f[i] += (want[i] - f[i]) * (snap ? 1 : k); d[i] = f[i]; }
-    st.tiles.needsUpdate = true;
+    let off = 0; for (let i = 0; i < f.length; i++) { const q = want[i] - f[i]; if (q === 0) continue; if (snap || (q < 0.6 && q > -0.6)) f[i] = want[i]; else f[i] += q * k; d[i] = f[i]; off++; }
+    this.still = !off; if (off || snap) st.tiles.needsUpdate = true;
   }
-  private want = new Float32Array(SIZE * SIZE * 4); private wantAt = -1; private firstPaint = true;
+  private want = new Float32Array(SIZE * SIZE * 4); private wantAt = -1; private wantFor = -2; private firstPaint = true;
 
-  private fitSize() {
-    const cap = (this.quality === "hd" ? 1080 : 2160) / Math.max(1, Math.min(this.height, this.width * 0.5625) * this.dpr), r = this.dpr * Math.min(1, cap) * sharpness(this.pace.rung, this.dpr, this.quality === "uhd"), w = Math.max(2, Math.round(this.width * r)), h = Math.max(2, Math.round(this.height * r)), key = `${w}x${h}`;
+  private fitSize(rung: Rung) {
+    const cap = (this.quality === "hd" ? 1080 : 2160) / Math.max(1, Math.min(this.height, this.width * 0.5625) * this.dpr), r = this.dpr * Math.min(1, cap) * sharpness(rung, this.dpr, this.quality === "uhd"), w = Math.max(2, Math.round(this.width * r)), h = Math.max(2, Math.round(this.height * r)), key = `${w}x${h}`;
     if (key === this.sized) return; this.sized = key;
     this.stage!.gl.setSize(w, h, false); this.stage!.finish.size(w, h);
   }

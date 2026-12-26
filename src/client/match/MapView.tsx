@@ -54,6 +54,9 @@ interface Props {
   still?: boolean;
 }
 
+/** Blurred glass over a moving picture is costly, so panels go without it on machines that have to save. */
+export const plainly = (r: Renderer) => { const on = r.rung.smooth < 4, d = document.documentElement; if (("plain" in d.dataset) !== on) { if (on) d.dataset.plain = ""; else delete d.dataset.plain; } };
+
 /** Keys that act for as long as they are down, and those of them that mean something only on foot. */
 const HOLD = ["w", "a", "s", "d", "q", "e", "arrowup", "arrowdown", "arrowleft", "arrowright", "shift", " ", "c"], WALKING = [" ", "c"];
 const near = (a: number, b: number) => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -140,6 +143,8 @@ export function MapView({ store, handle, follow, focus = -1, onFree, eyes, mark,
     let raf = 0, last = performance.now(), looked = 0, lift = 0, cover = 0, open: Scene["room"];
     const loop = (now: number) => {
       raf = requestAnimationFrame(loop);
+      // Sixty pictures a second are plenty; a screen that asks for twice as many would only heat the machine.
+      if (now - last < 11) return;
       const dt = Math.min(0.1, (now - last) / 1000); last = now;
       store.frame(dt);
       if (!store.config || !r.width) return;
@@ -154,7 +159,7 @@ export function MapView({ store, handle, follow, focus = -1, onFree, eyes, mark,
       if (gliding && far < 0.05 && Math.abs(cam.z / goal.z - 1) < 0.01) gliding = false;
       cam.x += (goal.x - cam.x) * k; cam.y += (goal.y - cam.y) * k; cam.z = Math.exp(Math.log(cam.z) + (Math.log(z) - Math.log(cam.z)) * kz);
       cam.yaw! += (goal.yaw - cam.yaw!) * k; cam.tilt! += (goal.tilt - cam.tilt!) * k;
-      const s = settings(); r.quality = s.quality;
+      const s = settings(); r.quality = s.quality; plainly(r);
       if (live.current.follow && st.on) rise();
       // A pointer that has run out of room at the side of the picture keeps the head turning.
       if (st.on && !st.who && !locked() && !pts.size && hover.x >= 0 && hover.fine) { const rim = r.width * 0.07, d = hover.x < rim ? hover.x / rim - 1 : hover.x > r.width - rim ? 1 - (r.width - hover.x) / rim : 0; if (d) st.look(d * dt * 420, 0); }

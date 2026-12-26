@@ -47,6 +47,11 @@ are doing, and **What are you thinking?** gets the plan and its timing from the 
 own AI also gets the question itself and answers with its next move. **Esc** goes back up. On a phone,
 drag to look, tap a person, hold *Hold to walk*.
 
+If it lags, the picture gives way by itself: it starts from what your graphics card can probably do, drops
+detail until it runs smoothly, and remembers that for next time. **Smooth**, behind the sliders at the top
+right, goes straight to the lightest picture. The same panel names the graphics card in use; if it says
+there is none, turn on hardware acceleration in the browser's settings.
+
 Every order is kept with the time it was given, what its player could see, and what that player said
 it expected. So a spectator can click any moment, follow the chain of causes back to the decision
 behind it, see whether the record calls it foresight, reaction, luck or a flawed call, and put a

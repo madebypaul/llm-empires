@@ -2,6 +2,7 @@ import * as THREE from "three";
 import { SIZE } from "../../engine/rules.ts";
 import { N, T, type World } from "../../engine/types.ts";
 import { patch } from "./glsl.ts";
+import { SHADE, type View } from "./kit.ts";
 import { RIM, SPAN, heightAt, type Land } from "./land.ts";
 import { KINDS, PITCHES, YAWS, grassShape, leafSheet, photograph, rockShape, shapeOf, stumpShape, type Kind, type Pictures } from "./trees.ts";
 
@@ -43,8 +44,34 @@ const THROUGH = `{ vec3 lv = normalize(uEye - vWp); outgoingLight += diffuseColo
 
 interface Spot { x: number; y: number; z: number; s: number; yaw: number; hue: number; dry: number; sway: number }
 const LISTS = [...KINDS, "grass", "flowers", "rock", "stump"] as const; type List = (typeof LISTS)[number];
-interface Plot { x: number; z: number; lists: Record<List, Spot[]>; mesh: Partial<Record<List | "far", THREE.Mesh>>; dirty: boolean; ball: THREE.Sphere }
-let film: { sheet: THREE.DataTexture; shapes: Record<List, THREE.BufferGeometry>; pictures: Pictures } | null = null;
+/** The trees of one plot as the graphics card wants them, ready to be copied. */
+interface Block { n: number; spot: Float32Array; look: Float32Array; box: Float32Array }
+const SMALL = ["grass", "flowers", "rock", "stump"] as const;
+interface Plot { x: number; z: number; lists: Record<List, Spot[]>; mesh: Partial<Record<(typeof SMALL)[number], THREE.Mesh>>; trees: Block; dirty: boolean; ball: THREE.Sphere }
+let film: { sheet: THREE.DataTexture; shapes: Record<List, THREE.BufferGeometry>; thin: Record<Kind, THREE.BufferGeometry>; pictures: Pictures } | null = null;
+
+/** Pixels to a tile from which a tree is drawn as a model, first with few leaves, then with all of them. Below that a picture of it does. */
+const MODEL = 44, WHOLE = 100;
+
+/** Trees drawn together in one go, gathered anew whenever the view changes. */
+class Stand {
+  readonly mesh: THREE.Mesh; private geo = new THREE.InstancedBufferGeometry(); private parts: { name: string; size: number; at: THREE.InstancedBufferAttribute; from: "spot" | "look" | "box" }[] = [];
+  private cap = 0; n = 0;
+  constructor(shape: THREE.BufferGeometry, lit: THREE.Material, dark: THREE.Material, private boxed: boolean, shade: boolean) {
+    if (shape.index) this.geo.index = shape.index; for (const k in shape.attributes) this.geo.setAttribute(k, shape.attributes[k]); this.grow(64);
+    this.mesh = new THREE.Mesh(this.geo, lit); this.mesh.customDepthMaterial = dark; this.mesh.frustumCulled = false; this.mesh.matrixAutoUpdate = false; this.mesh.visible = false; this.mesh.castShadow = shade; this.mesh.receiveShadow = true; this.mesh.layers.set(shade ? SHADE : 0);
+  }
+  private grow(cap: number) {
+    const old = this.parts; if (this.cap) this.geo.dispose(); this.cap = cap;
+    this.parts = ([["iSpot", 4, "spot"], ["iLook", 4, "look"], ...(this.boxed ? [["iBox", 3, "box"]] : [])] as [string, number, "spot" | "look" | "box"][]).map(([name, size, from], i) => { const at = new THREE.InstancedBufferAttribute(new Float32Array(cap * size), size); at.setUsage(THREE.DynamicDrawUsage); if (old[i]) (at.array as Float32Array).set(old[i].at.array as Float32Array); this.geo.setAttribute(name, at); return { name, size, at, from }; });
+  }
+  start() { this.n = 0; }
+  /** A whole plot of trees at once. */
+  all(b: Block) { if (this.n + b.n > this.cap) this.grow(Math.max(this.cap * 2, this.n + b.n)); for (const p of this.parts) (p.at.array as Float32Array).set(b[p.from], this.n * p.size); this.n += b.n; }
+  one(b: Block, i: number) { if (this.n >= this.cap) this.grow(this.cap * 2); for (const p of this.parts) { const a = p.at.array as Float32Array, s = b[p.from]; for (let k = 0, to = this.n * p.size, f = i * p.size; k < p.size; k++) a[to + k] = s[f + k]; } this.n++; }
+  finish() { this.geo.instanceCount = this.n; this.mesh.visible = this.n > 0; if (this.n) for (const { at, size } of this.parts) { at.clearUpdateRanges(); at.addUpdateRange(0, this.n * size); at.needsUpdate = true; } }
+  dispose() { this.geo.dispose(); }
+}
 
 /** Woods, meadows, reeds and boulders. Trees stand while their tile still has timber, and leave stumps. */
 /** Bark for an eye beside the trunk: long ridges with dark cracks between them. */
@@ -62,9 +89,12 @@ export class Flora {
   private lit: THREE.Material; private dark: THREE.Material; private farLit: THREE.Material; private farDark: THREE.Material;
   private standing = new Uint8Array(SIZE * SIZE); private once = new Uint8Array(SIZE * SIZE); private cleared = new Uint8Array(SIZE * SIZE);
   private quad = new THREE.BufferGeometry();
+  /** Pictures of far woods by the plot, and of near trees one by one; the same for shadows; then the models. */
+  private wood: Stand; private odd: Stand; private woodShade: Stand; private oddShade: Stand; private whole: Stand[]; private thin: Stand[]; private leafShade: Stand[]; private stands: Stand[];
+  private shown: number[] = [-1]; private shaded: number[] = [-1]; private seenAs: number[] = []; private rev = 0;
 
   constructor(private land: Land, w: World, gl: THREE.WebGLRenderer) {
-    if (!film) { const sheet = leafSheet(), shapes = Object.fromEntries([...KINDS.map((k) => [k, shapeOf(k)] as const), ["grass", grassShape(2)], ["flowers", grassShape(3)], ["rock", rockShape()], ["stump", stumpShape()]]) as Record<List, THREE.BufferGeometry>; film = { sheet, shapes, pictures: photograph(gl, sheet, KINDS.map((k) => shapes[k])) }; }
+    if (!film) { const sheet = leafSheet(), shapes = Object.fromEntries([...KINDS.map((k) => [k, shapeOf(k)] as const), ["grass", grassShape(2)], ["flowers", grassShape(3)], ["rock", rockShape()], ["stump", stumpShape()]]) as Record<List, THREE.BufferGeometry>; film = { sheet, shapes, thin: Object.fromEntries(KINDS.map((k) => [k, shapeOf(k, true)])) as Record<Kind, THREE.BufferGeometry>, pictures: photograph(gl, sheet, KINDS.map((k) => shapes[k])) }; }
     const uniforms = { uSheet: { value: film.sheet }, uTone: { value: film.pictures.tone.texture }, uFacing: { value: film.pictures.normal.texture } };
     this.quad.setAttribute("position", new THREE.Float32BufferAttribute([-1, -1, 0, 1, -1, 0, 1, 1, 0, -1, 1, 0], 3)); this.quad.setAttribute("normal", new THREE.Float32BufferAttribute([0, 0, 1, 0, 0, 1, 0, 0, 1, 0, 0, 1], 3)); this.quad.setIndex([0, 1, 2, 0, 2, 3]);
     const pars = `uniform sampler2D uSheet; varying vec4 vSheet, vLook; varying vec3 vLn; float leafOn; ${TINT} ${BARK}`, farPars = `uniform sampler2D uTone, uFacing; varying vec4 vLook; varying vec2 vPic; float leafOn; ${TINT}`;
@@ -72,7 +102,7 @@ export class Flora {
       ...VERT, key: "leaf", uniforms, fPars: pars,
       fColor: /* glsl */ `leafOn = 0.0; if (inTheWay(vWp, fract(vWp.x * 37.0 + vWp.y * 53.0))) discard;
         if (vSheet.z > 0.5 && (vSheet.z < 1.5 || (vSheet.z > 2.5 && vSheet.z < 3.5))) {
-          vec4 lf = texture2D(uSheet, vSheet.xy); float la = (lf.a - 0.36) / max(fwidth(lf.a), 0.02) + 0.5; if (la < 0.05 || (vSheet.z < 1.5 && bare(lf.r, vLook))) discard; diffuseColor.a = clamp(la, 0.0, 1.0);
+          vec4 lf = texture2D(uSheet, vSheet.xy); float la = (lf.a - 0.36) / max(fwidth(lf.a), 0.02) + 0.5; if (la < uCut || (vSheet.z < 1.5 && bare(lf.r, vLook))) discard; diffuseColor.a = clamp(la, 0.0, 1.0);
           if (vSheet.z > 2.5) { if (uSnow > 0.4 || uAutumn > 0.7) discard; diffuseColor.rgb = lf.rgb * lf.rgb * 0.85; } else { diffuseColor.rgb = leafy(lf.r, vLook.z > 1.5 ? 1.0 - vSheet.y : vSheet.w, 1.0, vLook, vWp); leafOn = 1.0; }
         } else if (vSheet.z > 3.5) diffuseColor.rgb = vec3(0.33, 0.235, 0.14) * (0.6 + 0.5 * sin(length(fract(vWp.xz) - 0.5) * 160.0) * 0.3 + n1(vWp.xz * 3.0) * 0.5);
         else if (vSheet.z > 1.5) { float g = n1(vWp.xz * 1.3 + vWp.y), q = n1(vWp.zx * 5.0 + vWp.y * 3.0); diffuseColor.rgb = mix(vec3(0.17, 0.15, 0.13), vec3(0.36, 0.32, 0.265), g * 0.7 + q * 0.4) * (0.45 + vSheet.w * 0.6); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.08, 0.095, 0.03), smoothstep(0.45, 0.75, g) * smoothstep(0.3, 0.9, vLn.y) * 0.8); diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.56, 0.61, 0.70), smoothstep(0.4, 0.8, vLn.y) * smoothstep(0.35, 0.7, uSnow)); }
@@ -84,13 +114,16 @@ export class Flora {
     this.dark = patch(new THREE.MeshDepthMaterial({ side: THREE.DoubleSide }), { ...VERT, key: "leaf", uniforms, fPars: pars, fColor: `if (vSheet.z > 0.5 && vSheet.z < 1.5) { vec4 lf = texture2D(uSheet, vSheet.xy); if (lf.a < 0.4 || bare(lf.r, vLook)) discard; }` }, true);
     this.farLit = patch(new THREE.MeshLambertMaterial({ color: 0xffffff, side: THREE.DoubleSide, alphaToCoverage: true }), {
       ...FAR(false), key: "pic", uniforms, fPars: farPars + "vec3 facing;",
-      fColor: /* glsl */ `vec4 pt = texture2D(uTone, vPic); float la = (pt.a - 0.42) / max(fwidth(pt.a), 0.03) + 0.5; if (la < 0.05) discard; diffuseColor.a = clamp(la, 0.0, 1.0); pt.rgb /= max(pt.a, 0.02);
+      fColor: /* glsl */ `vec4 pt = texture2D(uTone, vPic); float la = (pt.a - 0.42) / max(fwidth(pt.a), 0.03) + 0.5; if (la < uCut) discard; diffuseColor.a = clamp(la, 0.0, 1.0); pt.rgb /= max(pt.a, 0.02);
         leafOn = step(0.5, pt.b); if (leafOn > 0.5 && bare(pt.r, vLook)) discard; diffuseColor.rgb = leafy(pt.r, pt.g, leafOn, vLook, vWp); vec4 fq = texture2D(uFacing, vPic); vec3 fn = fq.xyz / max(fq.a, 0.02) * 2.0 - 1.0; float fa = cos(vLook.x), fb = sin(vLook.x); facing = normalize(vec3(fa * fn.x + fb * fn.z, fn.y, -fb * fn.x + fa * fn.z));`,
       fNormal: "normal = normalize((viewMatrix * vec4(facing, 0.0)).xyz);", fLight: THROUGH,
     });
     this.farDark = patch(new THREE.MeshDepthMaterial({ side: THREE.DoubleSide }), { ...FAR(true), key: "pic", uniforms, fPars: farPars, fColor: `vec4 pt = texture2D(uTone, vPic); if (pt.a < 0.45 || (pt.b > 0.5 && bare(pt.r / pt.a, vLook))) discard;` }, true);
+    const pics = (shade: boolean) => new Stand(this.quad, this.farLit, this.farDark, true, shade), models = (from: Record<Kind, THREE.BufferGeometry>, shade: boolean) => KINDS.map((k) => new Stand(from[k], this.lit, this.dark, false, shade));
+    this.wood = pics(false); this.odd = pics(false); this.woodShade = pics(true); this.oddShade = pics(true); this.whole = models(film.shapes, false); this.thin = models(film.thin, false); this.leafShade = models(film.thin, true);
+    this.stands = [this.wood, this.odd, this.woodShade, this.oddShade, ...this.whole, ...this.thin, ...this.leafShade]; this.group.add(...this.stands.map((s) => s.mesh));
     const n = Math.ceil(SPAN / PATCH);
-    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) this.plots.push({ x: i * PATCH - RIM, z: j * PATCH - RIM, lists: Object.fromEntries(LISTS.map((k) => [k, []])) as unknown as Plot["lists"], mesh: {}, dirty: true, ball: new THREE.Sphere(new THREE.Vector3((i + 0.5) * PATCH - RIM, 3, (j + 0.5) * PATCH - RIM), PATCH * 0.75 + 5) });
+    for (let j = 0; j < n; j++) for (let i = 0; i < n; i++) this.plots.push({ x: i * PATCH - RIM, z: j * PATCH - RIM, lists: Object.fromEntries(LISTS.map((k) => [k, []])) as unknown as Plot["lists"], mesh: {}, trees: { n: 0, spot: new Float32Array(), look: new Float32Array(), box: new Float32Array() }, dirty: true, ball: new THREE.Sphere(new THREE.Vector3((i + 0.5) * PATCH - RIM, 3, (j + 0.5) * PATCH - RIM), PATCH * 0.75 + 5) });
     for (let i = 0; i < this.standing.length; i++) { this.standing[i] = w.node[i] === N.wood && w.amount[i] > 0 ? 1 : 0; this.once[i] = land.code[(Math.floor(i / SIZE) + RIM) * SPAN + (i % SIZE) + RIM] === T.forest ? 1 : 0; }
     for (const p of this.plots) { this.plant(p); this.raise(p); }
   }
@@ -123,15 +156,14 @@ export class Flora {
 
   private raise(p: Plot) {
     for (const m of Object.values(p.mesh)) { this.group.remove(m!); m!.geometry.dispose(); } p.mesh = {};
-    const make = (list: Spot[], shape: THREE.BufferGeometry, lit: THREE.Material, dark: THREE.Material, shadow: boolean, box?: Float32Array) => {
-      const g = new THREE.InstancedBufferGeometry(), a = new Float32Array(list.length * 4), b = new Float32Array(list.length * 4); if (shape.index) g.index = shape.index; for (const k in shape.attributes) g.setAttribute(k, shape.attributes[k]);
-      list.forEach((s, i) => { a.set([s.x, s.y - 0.04, s.z, s.s], i * 4); b.set([s.yaw, s.hue, s.dry, s.sway], i * 4); });
-      g.setAttribute("iSpot", new THREE.InstancedBufferAttribute(a, 4)); g.setAttribute("iLook", new THREE.InstancedBufferAttribute(b, 4)); if (box) g.setAttribute("iBox", new THREE.InstancedBufferAttribute(box, 3)); g.instanceCount = list.length; g.boundingSphere = p.ball;
-      const m = new THREE.Mesh(g, lit); m.customDepthMaterial = dark; m.castShadow = shadow; m.receiveShadow = true; m.matrixAutoUpdate = false; this.group.add(m); return m;
-    };
-    for (const k of LISTS) if (p.lists[k].length) p.mesh[k] = make(p.lists[k], film!.shapes[k], this.lit, this.dark, k !== "grass" && k !== "flowers");
-    const all = KINDS.flatMap((k, i) => p.lists[k].map((s) => [s, i] as const)); if (all.length) { const box = new Float32Array(all.length * 3); all.forEach(([, k], i) => box.set([...film!.pictures.box[k], k], i * 3)); p.mesh.far = make(all.map(([s]) => s), this.quad, this.farLit, this.farDark, true, box); }
-    p.dirty = false;
+    const spots = (list: Spot[]) => { const a = new Float32Array(list.length * 4), b = new Float32Array(list.length * 4); list.forEach((s, i) => { a.set([s.x, s.y - 0.04, s.z, s.s], i * 4); b.set([s.yaw, s.hue, s.dry, s.sway], i * 4); }); return [a, b] as const; };
+    for (const k of SMALL) if (p.lists[k].length) {
+      const g = new THREE.InstancedBufferGeometry(), shape = film!.shapes[k], [a, b] = spots(p.lists[k]); if (shape.index) g.index = shape.index; for (const q in shape.attributes) g.setAttribute(q, shape.attributes[q]);
+      g.setAttribute("iSpot", new THREE.InstancedBufferAttribute(a, 4)); g.setAttribute("iLook", new THREE.InstancedBufferAttribute(b, 4)); g.instanceCount = p.lists[k].length; g.boundingSphere = p.ball;
+      const m = new THREE.Mesh(g, this.lit); m.customDepthMaterial = this.dark; m.castShadow = k === "rock" || k === "stump"; m.receiveShadow = true; m.matrixAutoUpdate = false; this.group.add(m); p.mesh[k] = m;
+    }
+    const all = KINDS.flatMap((k, i) => p.lists[k].map((s) => [s, i] as const)), box = new Float32Array(all.length * 3), [spot, look] = spots(all.map(([s]) => s)); all.forEach(([, k], i) => box.set([...film!.pictures.box[k], k], i * 3));
+    p.trees = { n: all.length, spot, look, box }; p.dirty = false; this.rev++;
   }
 
   /** Fell what has been cut, and clear grass under roads and buildings. */
@@ -161,12 +193,34 @@ export class Flora {
     return Math.min(1, c / 4.5);
   }
 
-  detail(eye: THREE.Vector3, focal: number, rich: number) {
-    for (const p of this.plots) {
-      const px = focal / Math.max(1, p.ball.center.distanceTo(eye) - PATCH * 0.5), near = px > 27 / rich, m = p.mesh;
-      for (const k of KINDS) if (m[k]) m[k]!.visible = near; if (m.far) m.far.visible = !near;
-      if (m.grass) m.grass.visible = px > 15 / rich; if (m.flowers) m.flowers.visible = px > 22 / rich; if (m.rock) m.rock.visible = px > 9 / rich; if (m.stump) m.stump.visible = px > 9 / rich;
+  /**
+   * Choose what is drawn of every plant. `rich` moves everything a little nearer or farther off, and `leafy`
+   * says how many tiles around the eye the sun is let through single leaves.
+   */
+  detail(v: View, rich: number, leafy: number) {
+    // Nothing to do while the view and the woods stay the same.
+    const e = v.eye, now = [e.x, e.y, e.z, v.focal, rich, leafy, this.rev, ...v.lamp, ...v.frustum.planes.flatMap((p) => [p.normal.x, p.normal.y, p.normal.z])];
+    if (now.length === this.seenAs.length && now.every((q, i) => Math.abs(q - this.seenAs[i]) < 1e-5)) return; const fresh = this.seenAs[6] !== this.rev; this.seenAs = now;
+    const far: number[] = [], shade: number[] = [], near: Plot[] = [], dapple: Plot[] = [];
+    this.plots.forEach((p, i) => {
+      const c = p.ball.center, off = Math.max(1, c.distanceTo(e) - PATCH * 0.5), px = v.focal / off, m = p.mesh, seen = v.frustum.intersectsSphere(p.ball);
+      if (m.grass) m.grass.visible = seen && px > 15 / rich; if (m.flowers) m.flowers.visible = seen && px > 22 / rich; for (const q of [m.rock, m.stump]) if (q) { q.visible = px > 9 / rich; if (px > 20 / rich) q.layers.enable(SHADE); else q.layers.disable(SHADE); }
+      if (!p.trees.n) return;
+      if (seen) { if (v.focal / Math.max(1, c.distanceTo(e) - PATCH * 0.72) > MODEL / rich) near.push(p); else far.push(i); }
+      if (v.lit(c.x, c.y, c.z, p.ball.radius)) { if (leafy && Math.hypot(c.x - e.x, c.z - e.z) < leafy + PATCH * 0.72) dapple.push(p); else shade.push(i); }
+    });
+    const same = (a: number[], b: number[]) => a.length === b.length && a.every((q, i) => q === b[i]), fill = (s: Stand, list: number[]) => { s.start(); for (const i of list) s.all(this.plots[i].trees); s.finish(); };
+    if (fresh || !same(far, this.shown)) fill(this.wood, (this.shown = far));
+    if (fresh || !same(shade, this.shaded)) fill(this.woodShade, (this.shaded = shade));
+    for (const s of this.stands) if (s !== this.wood && s !== this.woodShade) s.start();
+    for (const { trees: t } of near) for (let i = 0; i < t.n; i++) {
+      const x = t.spot[i * 4], y = t.spot[i * 4 + 1], z = t.spot[i * 4 + 2], s = t.spot[i * 4 + 3], k = t.box[i * 3 + 2]; if (!v.sees(x, y + 1.45 * s, z, 1.95 * s)) continue;
+      const px = (v.focal * rich) / Math.max(0.1, Math.hypot(x - e.x, y + s - e.y, z - e.z)); (px > WHOLE ? this.whole[k] : px > MODEL ? this.thin[k] : this.odd).one(t, i);
     }
+    for (const { trees: t } of dapple) for (let i = 0; i < t.n; i++) {
+      const x = t.spot[i * 4], y = t.spot[i * 4 + 1], z = t.spot[i * 4 + 2], s = t.spot[i * 4 + 3]; if (v.lit(x, y + 1.45 * s, z, 1.95 * s)) (Math.hypot(x - e.x, z - e.z) < leafy ? this.leafShade[t.box[i * 3 + 2]] : this.oddShade).one(t, i);
+    }
+    for (const s of this.stands) if (s !== this.wood && s !== this.woodShade) s.finish();
   }
-  dispose() { for (const p of this.plots) for (const m of Object.values(p.mesh)) m!.geometry.dispose(); this.quad.dispose(); for (const m of [this.lit, this.dark, this.farLit, this.farDark]) m.dispose(); }
+  dispose() { for (const s of this.stands) s.dispose(); for (const p of this.plots) for (const m of Object.values(p.mesh)) m!.geometry.dispose(); this.quad.dispose(); for (const m of [this.lit, this.dark, this.farLit, this.farDark]) m.dispose(); }
 }

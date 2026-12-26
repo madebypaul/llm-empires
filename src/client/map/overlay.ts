@@ -57,7 +57,7 @@ export class Overlay {
 
   draw(W: number, H: number, dpr: number, z: number, s: Scene, at: Project, folk: number, see: (u: Unit) => boolean, lit: (b: Building) => boolean, now: number) {
     const c = this.c, w = s.world, vis = s.eyes >= 0 ? w.vis[s.eyes] : null;
-    c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
+    c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H); this.clean = false; this.dpr = dpr;
     const room = this.room = s.room ?? [0, 0, W, H];
     const on = (x: number, y: number, m = 60) => x > -m && y > -m && x < W + m && y < H + m;
     this.ring(w, at, now);
@@ -92,11 +92,12 @@ export class Overlay {
     if (s.ghost) { const g = s.ghost, q = [at(g.x, g.y), at(g.x + g.w, g.y), at(g.x + g.w, g.y + g.h), at(g.x, g.y + g.h)]; c.beginPath(); q.forEach(([x, y], i) => (i ? c.lineTo(x, y) : c.moveTo(x, y))); c.closePath(); c.fillStyle = g.ok ? "rgba(190,235,150,.42)" : "rgba(240,96,66,.45)"; c.fill(); c.strokeStyle = CREAM; c.lineWidth = 1.5; c.stroke(); }
     if (s.drag) { const { x, y, x2, y2 } = s.drag; c.fillStyle = "rgba(255,248,234,.12)"; c.strokeStyle = CREAM; c.lineWidth = 1.5; c.fillRect(x, y, x2 - x, y2 - y); c.strokeRect(x, y, x2 - x, y2 - y); }
 
-    if (s.labels !== false) { this.banners(w, z, at, see, on, folk); this.seats(w, z, at, vis, on, s.focus ?? -1); }
+    this.eyes = s.eyes; if (s.labels !== false) { this.banners(w, z, at, see, on, folk); this.seats(w, z, at, vis, on, s.focus ?? -1); }
     if (s.voices !== false) this.voices(w, z, s, at, on, now);
   }
 
-  wipe(W: number, H: number, dpr: number) { this.c.setTransform(dpr, 0, 0, dpr, 0, 0); this.c.clearRect(0, 0, W, H); }
+  private clean = false;
+  wipe(W: number, H: number, dpr: number) { if (this.clean && this.canvas.width === Math.round(W * dpr)) return; this.clean = true; this.c.setTransform(dpr, 0, 0, dpr, 0, 0); this.c.clearRect(0, 0, W, H); }
 
   private bar(x: number, y: number, w: number, k: number, color: string) {
     const c = this.c; c.fillStyle = `${SHADE}.66)`; c.beginPath(); c.roundRect(x - 1, y - 1, w + 2, 5, 2.5); c.fill();
@@ -105,7 +106,7 @@ export class Overlay {
 
   private places(w: World, z: number, vis: Uint8Array | null, at: Project, on: (x: number, y: number) => boolean, W: number, taken: number[][], [L, T, R, B]: number[]) {
     const c = this.c, px = Math.max(14, Math.min(25, 11 + z * 0.36)), room = taken.length + (W < 620 ? 3 : z < 9 ? 0 : 9);
-    c.textAlign = "center"; c.textBaseline = "middle"; c.shadowColor = "rgba(20,10,26,.85)";
+    c.textAlign = "center"; c.textBaseline = "middle";
     for (const p of [...w.places].sort((a, b) => b.size - a.size || a.x - b.x)) {
       if (taken.length >= room) break;
       if (vis && !vis[Math.floor(p.y) * SIZE + Math.floor(p.x)]) continue;
@@ -115,9 +116,20 @@ export class Overlay {
       const hw = c.measureText(p.name).width / 2 + 18, hh = f * 0.75 + 12;
       if (x - hw < L - 12 || x + hw > R + 12 || y - hh < T || y + hh > B || taken.some((t) => x - hw < t[2] && x + hw > t[0] && y - hh < t[3] && y + hh > t[1])) continue;
       taken.push([x - hw, y - hh, x + hw, y + hh]);
-      c.fillStyle = wet ? "rgba(214,238,240,.92)" : "rgba(255,248,234,.9)"; c.shadowBlur = 9; c.fillText(p.name, x, y); c.shadowBlur = 3; c.fillText(p.name, x, y);
+      this.name(p.name, x, y, Math.round(f), wet);
     }
-    c.shadowBlur = 0; c.letterSpacing = "0px";
+    c.letterSpacing = "0px";
+  }
+  private dpr = 1; private written = new Map<string, HTMLCanvasElement>();
+  /** Soft shadows behind letters take long to paint, so each name is painted once and kept. */
+  private name(text: string, x: number, y: number, f: number, wet: boolean) {
+    const key = `${text}/${f}/${this.dpr}/${document.fonts?.status ?? ""}`; let q = this.written.get(key);
+    if (!q) {
+      if (this.written.size > 160) this.written.clear(); this.written.set(key, (q = document.createElement("canvas"))); const c = q.getContext("2d")!, set = () => { c.font = `400 ${f}px ${SHOW}`; c.letterSpacing = `${f * 0.045}px`; c.textAlign = "center"; c.textBaseline = "middle"; };
+      set(); const w = Math.ceil(c.measureText(text).width) + 40, h = Math.ceil(f * 1.6) + 30; q.width = Math.round(w * this.dpr); q.height = Math.round(h * this.dpr); c.setTransform(this.dpr, 0, 0, this.dpr, 0, 0); set();
+      c.fillStyle = wet ? "rgba(214,238,240,.92)" : "rgba(255,248,234,.9)"; c.shadowColor = "rgba(20,10,26,.85)"; c.shadowBlur = 9 * this.dpr; c.fillText(text, w / 2, h / 2); c.shadowBlur = 3 * this.dpr; c.fillText(text, w / 2, h / 2);
+    }
+    const w = q.width / this.dpr, h = q.height / this.dpr; this.c.drawImage(q, Math.round((x - w / 2) * this.dpr) / this.dpr, Math.round((y - h / 2) * this.dpr) / this.dpr, w, h);
   }
 
   private plate(x: number, y: number, owner: number, text: string, f: number, strong = true) {
@@ -129,8 +141,11 @@ export class Overlay {
   private over(type?: string) { return type ? this.tall(type) + 0.35 : 1.6; }
   /** Whether a plate this wide would stand clear of the panels. */
   private clear(x: number, y: number, half: number) { const [L, T, R, B] = this.room; return x - half > L - 14 && x + half < R + 14 && y > T && y < B; }
+  private bands: Company[] = []; private asOf = ""; private eyes = -1;
   private banners(w: World, z: number, at: Project, see: (u: Unit) => boolean, on: (x: number, y: number) => boolean, folk: number) {
-    for (const g of companies(w, see)) { const [x, y, ok] = at(g.x, g.y, folk * 1.4 + 0.3); if (ok && on(x, y) && this.clear(x, y - 16, 20)) this.plate(x, y - 16, g.owner, z > 20 && g.name ? `${g.units.length}  ${g.name}` : String(g.units.length), 13.5); }
+    // Who marches with whom changes only when the match moves on.
+    const key = `${w.tick}/${this.eyes}`; if (key !== this.asOf) { this.asOf = key; this.bands = companies(w, see); }
+    for (const g of this.bands) { const [x, y, ok] = at(g.x, g.y, folk * 1.4 + 0.3); if (ok && on(x, y) && this.clear(x, y - 16, 20)) this.plate(x, y - 16, g.owner, z > 20 && g.name ? `${g.units.length}  ${g.name}` : String(g.units.length), 13.5); }
   }
   /** Names of the empires over their towns. Where two would overlap, the lesser one keeps only its arms. */
   private seats(w: World, z: number, at: Project, vis: Uint8Array | null, on: (x: number, y: number) => boolean, focus: number) {

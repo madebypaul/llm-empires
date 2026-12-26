@@ -10,8 +10,26 @@ export const M = { plain: 0, stone: 1, wood: 2, thatch: 3, plaster: 4, tile: 5, 
 type V3 = [number, number, number];
 interface Part { m?: number; c: string; at?: V3; rot?: V3; scale?: V3; /** How the surface pattern lies: around a round wall, or along a sloping slab. */ lay?: "wrap" | "slab"; /** Joint and how far it swings: legs and arms. */ joint?: V3; swing?: number; act?: number }
 
-/** Collects simple shapes into one mesh. */
+/** The same part with fewer corners. Only a few pixels of it will be seen. */
+function simpler(g: THREE.BufferGeometry): THREE.BufferGeometry {
+  const o = (g as THREE.BufferGeometry & { parameters?: Record<string, never> }).parameters as Record<string, number> | undefined; if (!o) return g;
+  const round = (r: number, n: number) => Math.min(n, r > 0.3 ? 8 : r > 0.07 ? 6 : 4);
+  switch (g.type) {
+    case "CylinderGeometry": return new THREE.CylinderGeometry(o.radiusTop, o.radiusBottom, o.height, round(Math.max(o.radiusTop, o.radiusBottom), o.radialSegments), 1, !!o.openEnded, o.thetaStart, o.thetaLength);
+    case "ConeGeometry": return new THREE.ConeGeometry(o.radius, o.height, round(o.radius, o.radialSegments), 1, !!o.openEnded, o.thetaStart, o.thetaLength);
+    case "SphereGeometry": return new THREE.SphereGeometry(o.radius, Math.min(o.widthSegments, o.radius > 0.1 ? 7 : 5), Math.min(o.heightSegments, o.radius > 0.1 ? 4 : 3), o.phiStart, o.phiLength, o.thetaStart, o.thetaLength);
+    case "CapsuleGeometry": return new THREE.CapsuleGeometry(o.radius, o.height, 1, 5);
+    case "TorusGeometry": return new THREE.TorusGeometry(o.radius, o.tube, 3, Math.min(o.tubularSegments, 8), o.arc);
+    case "CircleGeometry": return new THREE.CircleGeometry(o.radius, Math.min(o.segments, 6), o.thetaStart, o.thetaLength);
+    case "IcosahedronGeometry": return new THREE.IcosahedronGeometry(o.radius, 0);
+    case "DodecahedronGeometry": return new THREE.DodecahedronGeometry(o.radius, 0);
+    default: return g;
+  }
+}
+
+/** Collects simple shapes into one mesh; from afar (1), or from high above (2), a plainer one that leaves out whatever would be too small to see. */
 export class Shape {
+  constructor(readonly afar: 0 | 1 | 2 = 0) {}
   pos: number[] = []; nor: number[] = []; col: number[] = []; loc: number[] = []; mat: number[] = []; joint: number[] = [];
   private m = new THREE.Matrix4(); private parts = 0;
   private stack: THREE.Matrix4[] = [new THREE.Matrix4()];
@@ -22,6 +40,10 @@ export class Shape {
     return this;
   }
   add(geo: THREE.BufferGeometry, p: Part) {
+    if (this.afar) {
+      geo.computeBoundingBox(); const b = geo.boundingBox!.getSize(new THREE.Vector3()), k = this.stack.at(-1)!.getMaxScaleOnAxis(), s = p.scale ?? [1, 1, 1], [, y, x] = [b.x * s[0] * k, b.y * s[1] * k, b.z * s[2] * k].sort((i, j) => i - j);
+      if (this.afar > 1 ? x * y < 0.05 || y < 0.05 : x * y < 0.0065 || y < 0.018) return this; geo = simpler(geo);
+    }
     const g = geo.index ? geo.toNonIndexed() : geo, pos = g.attributes.position, nor = g.attributes.normal, c = new THREE.Color(p.c);
     const own = new THREE.Matrix4().compose(new THREE.Vector3(...(p.at ?? [0, 0, 0])), new THREE.Quaternion().setFromEuler(new THREE.Euler(...(p.rot ?? [0, 0, 0]))), new THREE.Vector3(...(p.scale ?? [1, 1, 1])));
     this.m.copy(this.stack.at(-1)!).multiply(own);
@@ -532,17 +554,34 @@ export function kitMaterials() {
   return { lit, dark };
 }
 
-/** One shape drawn many times. Rebuilt every frame from plain arrays. */
-export class Crowd {
+/** Layer of whatever only throws a shadow. The picture itself is drawn from layer 0. */
+export const SHADE = 1;
+/** What the camera and the sun can see this frame, and how large things appear. */
+export class View {
+  readonly frustum = new THREE.Frustum(); readonly eye = new THREE.Vector3(); focal = 1000;
+  /** 1 as intended; less makes things plain sooner. */
+  rich = 1;
+  /** Whether a ball can throw a shadow into the picture. */
+  lit: (x: number, y: number, z: number, r: number) => boolean = () => true;
+  /** Where the light falls, as numbers that change when it does. */
+  lamp: number[] = [];
+  private ball = new THREE.Sphere();
+  sees(x: number, y: number, z: number, r: number) { this.ball.center.set(x, y, z); this.ball.radius = r; return this.frustum.intersectsSphere(this.ball); }
+}
+/** Pixels to a tile from which a thing is drawn with all it has, and below which only its bulk is left. */
+const WHOLE = 36, BULK = 12;
+
+/** Copies of one mesh. Rebuilt every frame from plain arrays. */
+class Batch {
   readonly mesh: THREE.Mesh;
   private geo = new THREE.InstancedBufferGeometry();
   private data: Record<"iPos" | "iTurn" | "iTint" | "iMore", THREE.InstancedBufferAttribute>;
   n = 0;
-  constructor(shape: THREE.BufferGeometry, mats: ReturnType<typeof kitMaterials>, private cap = 64, shadow = true) {
+  constructor(shape: THREE.BufferGeometry, mats: ReturnType<typeof kitMaterials>, private cap: number, shade: boolean) {
     for (const k in shape.attributes) this.geo.setAttribute(k, shape.attributes[k]);
     this.data = this.make(cap);
     this.mesh = new THREE.Mesh(this.geo, mats.lit); this.mesh.customDepthMaterial = mats.dark;
-    this.mesh.frustumCulled = false; this.mesh.castShadow = shadow; this.mesh.receiveShadow = true;
+    this.mesh.frustumCulled = false; this.mesh.castShadow = shade; this.mesh.receiveShadow = true; this.mesh.layers.set(shade ? SHADE : 0);
   }
   private make(cap: number) {
     const f = (k: string) => { const a = new THREE.InstancedBufferAttribute(new Float32Array(cap * 4), 4); a.setUsage(THREE.DynamicDrawUsage); this.geo.setAttribute(k, a); return a; };
@@ -559,6 +598,25 @@ export class Crowd {
   }
   finish() {
     this.geo.instanceCount = this.n; this.mesh.visible = this.n > 0;
-    for (const a of Object.values(this.data)) { a.clearUpdateRanges(); a.addUpdateRange(0, this.n * 4); a.needsUpdate = true; }
+    if (this.n) for (const a of Object.values(this.data)) { a.clearUpdateRanges(); a.addUpdateRange(0, this.n * 4); a.needsUpdate = true; }
   }
+}
+
+/** One shape drawn many times: in full where it is close, plainer where it is far or only throws a shadow, and not at all where nobody would see it. */
+export class Crowd {
+  readonly meshes: THREE.Mesh[]; private all: Batch[]; private near: Batch; private far: Batch; private bulk: Batch; private shade: Batch | null; private dusk: Batch | null; private mid: number; private r: number;
+  constructor(shape: THREE.BufferGeometry, plain: THREE.BufferGeometry, block: THREE.BufferGeometry, mats: ReturnType<typeof kitMaterials>, private view: View, cap = 64, shadow = true) {
+    shape.computeBoundingBox(); const b = shape.boundingBox!; this.mid = (b.max.y + b.min.y) / 2; this.r = Math.hypot(Math.max(-b.min.x, b.max.x), (b.max.y - b.min.y) / 2, Math.max(-b.min.z, b.max.z)) * 1.08;
+    this.near = new Batch(shape, mats, cap, false); this.far = new Batch(plain, mats, cap, false); this.bulk = new Batch(block, mats, cap, false); this.shade = shadow ? new Batch(plain, mats, cap, true) : null; this.dusk = shadow ? new Batch(block, mats, cap, true) : null;
+    this.all = [this.near, this.far, this.bulk, ...(this.shade ? [this.shade, this.dusk!] : [])]; this.meshes = this.all.map((q) => q.mesh);
+  }
+  start() { for (const b of this.all) b.start(); }
+  add(x: number, y: number, z: number, scale: number, yaw: number, phase: number, stride: number, blow: number, tint: THREE.Color, solid: number, built = 99, burnt = 0, fallen = 0, lamps = 1) {
+    const v = this.view, r = this.r * scale, m = y + this.mid * scale;
+    const seen = v.sees(x, m, z, r), lit = !!this.shade && v.lit(x, m, z, r); if (!seen && !lit) return;
+    const px = (v.focal * scale * v.rich) / Math.max(0.2, Math.hypot(x - v.eye.x, m - v.eye.y, z - v.eye.z) - r);
+    if (seen) (px > WHOLE ? this.near : px > BULK ? this.far : this.bulk).add(x, y, z, scale, yaw, phase, stride, blow, tint, solid, built, burnt, fallen, lamps);
+    if (lit) (px > BULK * 1.6 ? this.shade! : this.dusk!).add(x, y, z, scale, yaw, phase, stride, blow, tint, solid, built, burnt, fallen, lamps);
+  }
+  finish() { for (const b of this.all) b.finish(); }
 }
